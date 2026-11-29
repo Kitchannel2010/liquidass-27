@@ -722,10 +722,12 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
             if (tablet && currentWidth > 1.0 && CGRectGetHeight(contentBounds) > 1.0) {
                 // Fit the actual vector paths, independently in X and Y. This
                 // also works if the variable font falls back on iPadOS 15.
+                // The tablet canvas already encodes the target screen-relative size.
+                // Do not multiply that size by the legacy phone font-size preference.
+                // Compression only applies when a real visible platter overlaps.
                 CGFloat fill = 0.48 + 0.52 * MAX(0.0, MIN(1.0, p));
-                CGFloat userFactor = MAX(0.60, MIN(1.0, self.userScale / 1.4));
-                CGFloat targetW = self.bounds.size.width * 0.86 * fill * userFactor;
-                CGFloat targetH = (self.bounds.size.height - 18.0) * fill * userFactor;
+                CGFloat targetW = self.bounds.size.width * 0.86 * fill;
+                CGFloat targetH = (self.bounds.size.height - 18.0) * fill;
                 CGFloat sx = targetW / currentWidth;
                 CGFloat sy = targetH / CGRectGetHeight(contentBounds);
                 CGFloat left = (self.bounds.size.width - targetW) * 0.5;

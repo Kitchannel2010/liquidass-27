@@ -157,7 +157,7 @@ static CGRect LGClockPadFrame(UIView *host, UIView *container, UILabel *source) 
     CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
     if (CGRectIsEmpty(native) || w < 200.0 || h < 240.0) return CGRectZero;
     BOOL landscape = w > h;
-    CGFloat width = MIN(w - 32.0, w * (landscape ? 0.58 : 0.84));
+    CGFloat width = MIN(w - 32.0, w * (landscape ? 0.60 : 0.88));
     CGFloat x = CGRectGetMidX(bounds) - width * 0.5;
     CGFloat dateTop = MAX(CGRectGetMinY(bounds) + 72.0, CGRectGetMinY(native) + 8.0);
     CGFloat top = dateTop;
@@ -185,7 +185,7 @@ static CGRect LGClockPadFrame(UIView *host, UIView *container, UILabel *source) 
         // Preserve the system date if the private view cannot be discovered.
         top = MAX(top, CGRectGetMaxY(native) + 70.0);
     }
-    CGFloat height = MIN(h * (landscape ? 0.44 : 0.36), CGRectGetMaxY(bounds) - top - 24.0);
+    CGFloat height = MIN(h * (landscape ? 0.46 : 0.39), CGRectGetMaxY(bounds) - top - 24.0);
     if (height < 80.0) return CGRectZero;
     return CGRectMake(x, top, width, height);
 }
