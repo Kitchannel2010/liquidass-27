@@ -683,11 +683,13 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
             
             // A phone's tall condensed clock is inappropriate in the shorter
             // stock iPad date/time slot. Retain a wider, less stretched glyph.
-            CGFloat maxHeightAxis = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 200.0 : 380.0;
+            CGFloat maxHeightAxis = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 280.0 : 380.0;
             heightAxis = 100.0 + (maxHeightAxis - 100.0) * t;
             
             CGFloat sNorm = MAX(0.0, MIN(1.0, t / 0.60));
             pointSize = (74.0 + (120.0 - 74.0) * sNorm) * self.userScale;
+            if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)
+                pointSize = MAX(80.0, self.bounds.size.height * 0.85) * self.userScale;
             
             CGFloat wNorm = MAX(0.0, MIN(1.0, t / 0.50));
             widthAxis = 75.0 + (100.0 - 75.0) * wNorm;
@@ -714,12 +716,15 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         if (!layouts.count) return;
         
         if (!self.isInlineWithDate && self.bounds.size.width > 100.0 && self.bounds.size.height >= 48.0) {
-            CGFloat maxAllowedWidth = self.bounds.size.width - 44.0; 
-            CGFloat maxAllowedHeight = self.bounds.size.height - 16.0;
+            BOOL tablet = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+            CGFloat fill = tablet ? (0.48 + 0.52 * MAX(0.0, MIN(1.0, p))) : 1.0;
+            CGFloat userFactor = tablet ? MAX(0.55, MIN(1.0, self.userScale / 1.4)) : 1.0;
+            CGFloat maxAllowedWidth = tablet ? self.bounds.size.width * 0.82 * fill * userFactor : self.bounds.size.width - 44.0;
+            CGFloat maxAllowedHeight = (self.bounds.size.height - 16.0) * fill * userFactor;
             CGFloat currentWidth = CGRectGetWidth(contentBounds);
             CGFloat currentHeight = CGRectGetMaxY(contentBounds);
             
-            if ((currentWidth > maxAllowedWidth || currentHeight > maxAllowedHeight) && currentWidth > 10.0 && currentHeight > 10.0) {
+            if ((tablet || currentWidth > maxAllowedWidth || currentHeight > maxAllowedHeight) && currentWidth > 10.0 && currentHeight > 10.0) {
                 CGFloat scaleW = maxAllowedWidth / currentWidth;
                 CGFloat scaleH = maxAllowedHeight / currentHeight;
                 CGFloat scale = MIN(scaleW, scaleH);

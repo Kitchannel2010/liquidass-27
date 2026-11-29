@@ -19,6 +19,8 @@ static void *kLGClockVisibleSourceLayerOpacityKey = &kLGClockVisibleSourceLayerO
 static void *kLGClockVisibleSourceHiddenKey = &kLGClockVisibleSourceHiddenKey;
 static void *kLGClockApplyingDateKey = &kLGClockApplyingDateKey;
 static void *kLGClockOriginalDateKey = &kLGClockOriginalDateKey;
+static void *kLGPadDateHeaderKey = &kLGPadDateHeaderKey;
+static void *kLGPadDateSourcesKey = &kLGPadDateSourcesKey;
 static NSHashTable<UIView *> *sLGClockHosts;
 static __weak UIView *sLGClockActiveHost;
 static BOOL sLGClockPasscodeVisible;
@@ -112,46 +114,122 @@ static BOOL LGClockIsPad(void) {
     return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
 }
 
-// iPadOS 15 places its date/time differently in each orientation.
-// Anchor the replacement to the actual stock time label, not the entire screen.
-static CGRect LGClockPadFrame(UIView *container, UILabel *source) {
+// Use an independent tablet-sized clock canvas, not the legacy phone-sized time slot.
+static void LGClockRestorePadDates(UIView *host) {
+    NSArray<NSDictionary *> *saved = objc_getAssociatedObject(host, kLGPadDateSourcesKey);
+    for (NSDictionary *entry in saved) {
+        UIView *view = entry[@"view"];
+        view.alpha = [entry[@"alpha"] doubleValue];
+    }
+    UIView *header = objc_getAssociatedObject(host, kLGPadDateHeaderKey);
+    [header removeFromSuperview];
+    objc_setAssociatedObject(host, kLGPadDateHeaderKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(host, kLGPadDateSourcesKey, nil, OBJC_ASSOCIATION_ASSIGN);
+}
+
+static CGRect LGClockPadFrame(UIView *host, UIView *container, UILabel *source) {
     CGRect native = [container convertRect:source.bounds fromView:source];
     CGRect bounds = container.bounds;
-    if (CGRectIsEmpty(native) || CGRectIsEmpty(bounds)) return CGRectZero;
-    CGFloat width = MIN(CGRectGetWidth(bounds) - 16.0,
-                        MIN(640.0, MAX(280.0, CGRectGetWidth(native) + 32.0)));
-    CGFloat x = MAX(CGRectGetMinX(bounds) + 8.0,
-                    MIN(CGRectGetMidX(native) - width * 0.5,
-                        CGRectGetMaxX(bounds) - width - 8.0));
-    // The date is often a sibling of the time host on iPadOS 15.
-    // Never extend the replacement below the stock time label.
-    CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(native) + 2.0);
-    CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(native) - 8.0);
+    CGFloat w = CGRectGetWidth(bounds), h = CGRectGetHeight(bounds);
+    if (CGRectIsEmpty(native) || w < 200.0 || h < 240.0) return CGRectZero;
+
+    UIView *header = objc_getAssociatedObject(host, kLGPadDateHeaderKey);
+    NSArray<NSDictionary *> *old = objc_getAssociatedObject(host, kLGPadDateSourcesKey);
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     LGClockCollectLabels(container.window ?: container, labels);
+    NSMutableArray<UILabel *> *dates = [NSMutableArray array];
+    UIView *sourceGroup = LGClockVisibleSourceViewForLabel(source);
     for (UILabel *label in labels) {
-        if (label == source || label.hidden || label.alpha < 0.05) continue;
-        NSString *text = label.text.length ? label.text : label.attributedText.string;
-        if (text.length < 3 || LGClockLooksLikeTime(text)) continue;
+        if (label == source || label.hidden || (header && [label isDescendantOfView:header])) continue;
+        NSString *value = label.text.length ? label.text : label.attributedText.string;
+        if (value.length < 3 || LGClockLooksLikeTime(value) || label.font.pointSize > 42.0) continue;
+        UIView *group = LGClockVisibleSourceViewForLabel(label);
+        if (group == sourceGroup) group = label;
+        BOOL wasHiddenByUs = NO;
+        for (NSDictionary *entry in old) if (entry[@"view"] == group) { wasHiddenByUs = YES; break; }
+        if (!wasHiddenByUs && (label.alpha < 0.05 || group.alpha < 0.05)) continue;
         BOOL visible = YES;
         for (UIView *ancestor = label.superview; ancestor; ancestor = ancestor.superview) {
+            if (ancestor == group && wasHiddenByUs) continue;
             if (ancestor.hidden || ancestor.alpha < 0.05) { visible = NO; break; }
         }
         if (!visible) continue;
-        CGRect date = [container convertRect:label.bounds fromView:label];
-        if (CGRectGetWidth(date) < 25.0 || CGRectGetHeight(date) < 8.0) continue;
-        if (CGRectGetMaxX(date) <= x || CGRectGetMinX(date) >= x + width) continue;
-        // Only adjacent labels in the time band can be the primary or lunar date.
-        if (CGRectGetMidY(date) > CGRectGetMidY(native) &&
-            CGRectGetMinY(date) < CGRectGetMaxY(native) + 80.0) {
-            bottom = MIN(bottom, CGRectGetMinY(date) - 12.0);
-        } else if (CGRectGetMaxY(date) <= CGRectGetMidY(native) &&
-                   CGRectGetMaxY(date) > CGRectGetMinY(native) - 50.0) {
-            top = MAX(top, CGRectGetMaxY(date) + 8.0);
-        }
+        CGRect rect = [container convertRect:label.bounds fromView:label];
+        if (CGRectGetWidth(rect) < 25.0 || CGRectGetHeight(rect) < 8.0) continue;
+        if (fabs(CGRectGetMidX(rect) - CGRectGetMidX(native)) > MAX(100.0, w * 0.14)) continue;
+        if (CGRectGetMinY(rect) < CGRectGetMidY(native) ||
+            CGRectGetMinY(rect) > CGRectGetMaxY(native) + 100.0) continue;
+        [dates addObject:label];
     }
-    if (width < 100.0 || bottom - top < 48.0) return CGRectZero;
-    return CGRectMake(x, top, width, bottom - top);
+    [dates sortUsingComparator:^NSComparisonResult(UILabel *a, UILabel *b) {
+        CGFloat ay = CGRectGetMinY([container convertRect:a.bounds fromView:a]);
+        CGFloat by = CGRectGetMinY([container convertRect:b.bounds fromView:b]);
+        if (ay < by - 2.0) return NSOrderedAscending;
+        if (ay > by + 2.0) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    BOOL landscape = w > h;
+    CGFloat width = MIN(w - 32.0, w * (landscape ? 0.64 : 0.84));
+    CGFloat x = CGRectGetMidX(bounds) - width * 0.5;
+    CGFloat top = MAX(CGRectGetMinY(bounds) + 52.0, CGRectGetMinY(native) + 4.0);
+    NSMutableArray<NSDictionary *> *saved = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableArray<UILabel *> *copies = [NSMutableArray array];
+    CGFloat dateHeight = 0.0;
+    for (UILabel *label in dates) {
+        NSString *value = label.text.length ? label.text : label.attributedText.string;
+        if (!value.length) continue;
+        UIView *group = LGClockVisibleSourceViewForLabel(label);
+        if (group == sourceGroup) group = label;
+        BOOL found = NO;
+        for (NSDictionary *entry in saved) if (entry[@"view"] == group) { found = YES; break; }
+        if (!found) {
+            NSNumber *alpha = @(group.alpha);
+            for (NSDictionary *entry in old) if (entry[@"view"] == group) { alpha = entry[@"alpha"]; break; }
+            [saved addObject:@{@"view":group, @"alpha":alpha}];
+        }
+        if ([seen containsObject:value]) continue;
+        if (copies.count >= 2) break;
+        [seen addObject:value];
+        UILabel *copy = [[UILabel alloc] initWithFrame:CGRectZero];
+        copy.text = value;
+        copy.font = label.font ?: [UIFont systemFontOfSize:18.0];
+        copy.textColor = UIColor.whiteColor;
+        copy.textAlignment = NSTextAlignmentCenter;
+        copy.userInteractionEnabled = NO;
+        CGFloat lineHeight = ceil(copy.font.lineHeight) + 2.0;
+        copy.frame = CGRectMake(0.0, dateHeight, width, lineHeight);
+        dateHeight += lineHeight;
+        [copies addObject:copy];
+    }
+    for (NSDictionary *entry in old) {
+        BOOL keep = NO;
+        for (NSDictionary *next in saved) if (entry[@"view"] == next[@"view"]) { keep = YES; break; }
+        if (!keep) ((UIView *)entry[@"view"]).alpha = [entry[@"alpha"] doubleValue];
+    }
+    if (copies.count) {
+        if (!header) {
+            header = [[UIView alloc] initWithFrame:CGRectZero];
+            header.userInteractionEnabled = NO;
+            objc_setAssociatedObject(host, kLGPadDateHeaderKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (header.superview != container) [container addSubview:header];
+        header.frame = CGRectMake(x, top, width, dateHeight);
+        [header.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+        for (UILabel *copy in copies) [header addSubview:copy];
+        for (NSDictionary *entry in saved) ((UIView *)entry[@"view"]).alpha = 0.0;
+        objc_setAssociatedObject(host, kLGPadDateSourcesKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        header.hidden = sLGClockPasscodeVisible;
+        top += dateHeight + 8.0;
+    } else {
+        LGClockRestorePadDates(host);
+        // If private date labels are not recognizable, keep them visible and
+        // start below their original slot instead of covering them.
+        top = MAX(top, CGRectGetMaxY(native) + 70.0);
+    }
+    CGFloat height = MIN(h * (landscape ? 0.47 : 0.36), CGRectGetMaxY(bounds) - top - 24.0);
+    if (height < 80.0) return CGRectZero;
+    return CGRectMake(x, top, width, height);
 }
 
 static CGRect LGClockFrameInContainer(UIView *host, UIView *container) {
@@ -194,6 +272,8 @@ void LGClockSetPasscodeVisible(BOOL visible) {
     sLGClockPasscodeVisible = visible;
     for (UIView *host in sLGClockHosts.allObjects) {
         LGClockApplyPasscodeVisibility(objc_getAssociatedObject(host, kLGClockViewKey));
+        UIView *dateHeader = objc_getAssociatedObject(host, kLGPadDateHeaderKey);
+        dateHeader.hidden = visible;
     }
 }
 
@@ -210,6 +290,7 @@ static void LGClockRemove(UIView *host) {
     [clock removeFromSuperview];
     objc_setAssociatedObject(host, kLGClockViewKey, nil, OBJC_ASSOCIATION_ASSIGN);
     LGClockRestoreSource(host);
+    LGClockRestorePadDates(host);
     if (sLGClockActiveHost == host) sLGClockActiveHost = nil;
 }
 
@@ -242,17 +323,17 @@ static void LGClockUpdateHost(UIView *host) {
     UIView *container = LGClockContainerForHost(host);
     if (!container) return;
     BOOL pad = LGClockIsPad();
-    CGRect nativeFrame = pad ? LGClockPadFrame(container, source)
-                             : LGClockFrameInContainer(host, container);
-    if (CGRectIsEmpty(nativeFrame)) {
-        if (objc_getAssociatedObject(host, kLGClockViewKey)) LGClockRemove(host);
-        return;
-    }
     if (sLGClockActiveHost != host) {
         if (sLGClockActiveHost.window &&
             LGClockHostPriority(sLGClockActiveHost) >= LGClockHostPriority(host)) return;
         LGClockRemove(sLGClockActiveHost);
         sLGClockActiveHost = host;
+    }
+    CGRect nativeFrame = pad ? LGClockPadFrame(host, container, source)
+                             : LGClockFrameInContainer(host, container);
+    if (CGRectIsEmpty(nativeFrame)) {
+        LGClockRemove(host);
+        return;
     }
     SpatialLiquidClockView *clock = objc_getAssociatedObject(host, kLGClockViewKey);
     if (!clock) {
