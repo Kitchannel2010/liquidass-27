@@ -681,9 +681,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         } else {
             CGFloat t = MAX(0.0, MIN(1.0, p));
             
-            // A phone's tall condensed clock is inappropriate in the shorter
-            // stock iPad date/time slot. Retain a wider, less stretched glyph.
-            CGFloat maxHeightAxis = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 280.0 : 380.0;
+            CGFloat maxHeightAxis = 380.0;
             heightAxis = 100.0 + (maxHeightAxis - 100.0) * t;
             
             CGFloat sNorm = MAX(0.0, MIN(1.0, t / 0.60));
@@ -717,14 +715,35 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         
         if (!self.isInlineWithDate && self.bounds.size.width > 100.0 && self.bounds.size.height >= 48.0) {
             BOOL tablet = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
-            CGFloat fill = tablet ? (0.48 + 0.52 * MAX(0.0, MIN(1.0, p))) : 1.0;
-            CGFloat userFactor = tablet ? MAX(0.55, MIN(1.0, self.userScale / 1.4)) : 1.0;
-            CGFloat maxAllowedWidth = tablet ? self.bounds.size.width * 0.82 * fill * userFactor : self.bounds.size.width - 44.0;
-            CGFloat maxAllowedHeight = (self.bounds.size.height - 16.0) * fill * userFactor;
+            CGFloat maxAllowedWidth = self.bounds.size.width - 44.0;
+            CGFloat maxAllowedHeight = self.bounds.size.height - 16.0;
             CGFloat currentWidth = CGRectGetWidth(contentBounds);
             CGFloat currentHeight = CGRectGetMaxY(contentBounds);
-            
-            if ((tablet || currentWidth > maxAllowedWidth || currentHeight > maxAllowedHeight) && currentWidth > 10.0 && currentHeight > 10.0) {
+            if (tablet && currentWidth > 1.0 && CGRectGetHeight(contentBounds) > 1.0) {
+                // Fit the actual vector paths, independently in X and Y. This
+                // also works if the variable font falls back on iPadOS 15.
+                CGFloat fill = 0.48 + 0.52 * MAX(0.0, MIN(1.0, p));
+                CGFloat userFactor = MAX(0.60, MIN(1.0, self.userScale / 1.4));
+                CGFloat targetW = self.bounds.size.width * 0.86 * fill * userFactor;
+                CGFloat targetH = (self.bounds.size.height - 18.0) * fill * userFactor;
+                CGFloat sx = targetW / currentWidth;
+                CGFloat sy = targetH / CGRectGetHeight(contentBounds);
+                CGFloat left = (self.bounds.size.width - targetW) * 0.5;
+                CGAffineTransform fit = CGAffineTransformMake(sx, 0.0, 0.0, sy,
+                    left - CGRectGetMinX(contentBounds) * sx,
+                    6.0 - CGRectGetMinY(contentBounds) * sy);
+                CGRect fittedBounds = CGRectNull;
+                for (SpatialClockDigitLayout *digit in layouts) {
+                    if (!digit.path) continue;
+                    CGPathRef fitted = CGPathCreateCopyByTransformingPath(digit.path, &fit);
+                    if (!fitted) continue;
+                    digit.path = fitted;
+                    digit.bounds = CGPathGetBoundingBox(fitted);
+                    fittedBounds = CGRectUnion(fittedBounds, digit.bounds);
+                    CGPathRelease(fitted);
+                }
+                if (!CGRectIsNull(fittedBounds)) contentBounds = fittedBounds;
+            } else if ((currentWidth > maxAllowedWidth || currentHeight > maxAllowedHeight) && currentWidth > 10.0 && currentHeight > 10.0) {
                 CGFloat scaleW = maxAllowedWidth / currentWidth;
                 CGFloat scaleH = maxAllowedHeight / currentHeight;
                 CGFloat scale = MIN(scaleW, scaleH);

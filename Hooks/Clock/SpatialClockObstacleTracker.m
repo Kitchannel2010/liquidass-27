@@ -206,7 +206,10 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
         if (CGRectGetWidth(frame) < 140.0 || CGRectGetHeight(frame) < 20.0) continue;
         
         if (CGRectGetMaxY(frame) <= -100.0) continue;
-        
+        // Ignore covering wrapper views and offscreen/above-clock elements on iPad.
+        if (pad && (CGRectGetMaxY(frame) <= baseClockTop + 8.0 ||
+                    CGRectGetMinY(frame) < baseClockTop - 12.0 ||
+                    CGRectGetHeight(frame) > CGRectGetHeight(container.bounds) * 0.70)) continue;
         if (CGRectGetMinY(frame) >= clockMaxReach - 8.0) continue;
         
         if (CGRectGetMinY(frame) >= nearestTop) continue;
