@@ -681,7 +681,10 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         } else {
             CGFloat t = MAX(0.0, MIN(1.0, p));
             
-            heightAxis = 100.0 + (380.0 - 100.0) * t;
+            // A phone's tall condensed clock is inappropriate in the shorter
+            // stock iPad date/time slot. Retain a wider, less stretched glyph.
+            CGFloat maxHeightAxis = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 200.0 : 380.0;
+            heightAxis = 100.0 + (maxHeightAxis - 100.0) * t;
             
             CGFloat sNorm = MAX(0.0, MIN(1.0, t / 0.60));
             pointSize = (74.0 + (120.0 - 74.0) * sNorm) * self.userScale;
@@ -714,7 +717,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
             CGFloat maxAllowedWidth = self.bounds.size.width - 44.0; 
             CGFloat maxAllowedHeight = self.bounds.size.height - 16.0;
             CGFloat currentWidth = CGRectGetWidth(contentBounds);
-            CGFloat currentHeight = CGRectGetHeight(contentBounds);
+            CGFloat currentHeight = CGRectGetMaxY(contentBounds);
             
             if ((currentWidth > maxAllowedWidth || currentHeight > maxAllowedHeight) && currentWidth > 10.0 && currentHeight > 10.0) {
                 CGFloat scaleW = maxAllowedWidth / currentWidth;

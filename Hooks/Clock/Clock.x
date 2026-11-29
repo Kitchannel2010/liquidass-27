@@ -114,7 +114,7 @@ static BOOL LGClockIsPad(void) {
 
 // iPadOS 15 places its date/time differently in each orientation.
 // Anchor the replacement to the actual stock time label, not the entire screen.
-static CGRect LGClockPadFrame(UIView *host, UIView *container, UILabel *source) {
+static CGRect LGClockPadFrame(UIView *container, UILabel *source) {
     CGRect native = [container convertRect:source.bounds fromView:source];
     CGRect bounds = container.bounds;
     if (CGRectIsEmpty(native) || CGRectIsEmpty(bounds)) return CGRectZero;
@@ -123,21 +123,31 @@ static CGRect LGClockPadFrame(UIView *host, UIView *container, UILabel *source) 
     CGFloat x = MAX(CGRectGetMinX(bounds) + 8.0,
                     MIN(CGRectGetMidX(native) - width * 0.5,
                         CGRectGetMaxX(bounds) - width - 8.0));
-    CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(native) - 4.0);
-    CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(native) + 18.0);
+    // The date is often a sibling of the time host on iPadOS 15.
+    // Never extend the replacement below the stock time label.
+    CGFloat top = MAX(CGRectGetMinY(bounds), CGRectGetMinY(native) + 2.0);
+    CGFloat bottom = MIN(CGRectGetMaxY(bounds), CGRectGetMaxY(native) - 8.0);
     NSMutableArray<UILabel *> *labels = [NSMutableArray array];
-    LGClockCollectLabels(host, labels);
+    LGClockCollectLabels(container.window ?: container, labels);
     for (UILabel *label in labels) {
         if (label == source || label.hidden || label.alpha < 0.05) continue;
         NSString *text = label.text.length ? label.text : label.attributedText.string;
         if (text.length < 3 || LGClockLooksLikeTime(text)) continue;
+        BOOL visible = YES;
+        for (UIView *ancestor = label.superview; ancestor; ancestor = ancestor.superview) {
+            if (ancestor.hidden || ancestor.alpha < 0.05) { visible = NO; break; }
+        }
+        if (!visible) continue;
         CGRect date = [container convertRect:label.bounds fromView:label];
         if (CGRectGetWidth(date) < 25.0 || CGRectGetHeight(date) < 8.0) continue;
         if (CGRectGetMaxX(date) <= x || CGRectGetMinX(date) >= x + width) continue;
-        if (CGRectGetMidY(date) > CGRectGetMidY(native)) {
-            bottom = MIN(bottom, CGRectGetMinY(date) - 4.0);
-        } else if (CGRectGetMaxY(date) <= CGRectGetMidY(native)) {
-            top = MAX(top, CGRectGetMaxY(date) + 4.0);
+        // Only adjacent labels in the time band can be the primary or lunar date.
+        if (CGRectGetMidY(date) > CGRectGetMidY(native) &&
+            CGRectGetMinY(date) < CGRectGetMaxY(native) + 80.0) {
+            bottom = MIN(bottom, CGRectGetMinY(date) - 12.0);
+        } else if (CGRectGetMaxY(date) <= CGRectGetMidY(native) &&
+                   CGRectGetMaxY(date) > CGRectGetMinY(native) - 50.0) {
+            top = MAX(top, CGRectGetMaxY(date) + 8.0);
         }
     }
     if (width < 100.0 || bottom - top < 48.0) return CGRectZero;
@@ -232,7 +242,7 @@ static void LGClockUpdateHost(UIView *host) {
     UIView *container = LGClockContainerForHost(host);
     if (!container) return;
     BOOL pad = LGClockIsPad();
-    CGRect nativeFrame = pad ? LGClockPadFrame(host, container, source)
+    CGRect nativeFrame = pad ? LGClockPadFrame(container, source)
                              : LGClockFrameInContainer(host, container);
     if (CGRectIsEmpty(nativeFrame)) {
         if (objc_getAssociatedObject(host, kLGClockViewKey)) LGClockRemove(host);
@@ -248,6 +258,7 @@ static void LGClockUpdateHost(UIView *host) {
     if (!clock) {
         clock = [[SpatialLiquidClockView alloc] initWithFrame:nativeFrame];
         clock.autoresizingMask = pad ? UIViewAutoresizingNone : UIViewAutoresizingFlexibleWidth;
+        clock.clipsToBounds = pad;
         clock.isLiveOnScreen = YES;
         [container addSubview:clock];
         objc_setAssociatedObject(host, kLGClockViewKey, clock, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
