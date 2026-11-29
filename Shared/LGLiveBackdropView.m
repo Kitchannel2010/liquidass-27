@@ -680,10 +680,8 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     NSString *curve = isCircleOrPill ? kCACornerCurveCircular : (self.layer.cornerCurve ?: kCACornerCurveContinuous);
     self.layer.cornerCurve = curve;
 
-    NSNumber *override = self.lgSpecularEnabledOverride;
-    LGGlassRimMode mode = override
-        ? (override.boolValue ? LGGlassRimModeGlass : LGGlassRimModeNone)
-        : LGGlassRimModeForFilterType(_lgFilterType);
+    // Use the Cover Sheet's rim policy for all glass surfaces.
+    LGGlassRimMode mode = LGGlassRimModeForFilterType(@"dylv.liquidglass.coversheet");
     const LGHostDefinition *host = LGHostDefinitionForFilterType(_lgFilterType.UTF8String);
     if (host == &kLGHostRegistry[LGHostIdentifierClock]) return;
 
@@ -891,15 +889,8 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             _backdropConfigured = YES;
         }
 
-        CGFloat wantScale;
-        NSNumber *customScale = LGCustomScaleForFilterType(_lgFilterType);
-        if (self.lgQualityScaleOverride) {
-            wantScale = self.lgQualityScaleOverride.doubleValue;
-        } else if (customScale) {
-            wantScale = customScale.doubleValue;
-        } else {
-            wantScale = LGScaleForSize(self.bounds.size);
-        }
+        // Unified Cover Sheet material: full-resolution live backdrop for every host.
+        CGFloat wantScale = 1.0;
         CGFloat wantZoom = _lgBackdropZoom > 0.0 ? _lgBackdropZoom : 1.0;
         BOOL zoomRelevant = fabs(wantZoom - 1.0) > 0.001 || _appliedBackdropZoom > 0.0;
         if (zoomRelevant && fabs(wantZoom - _appliedBackdropZoom) > 0.001) {
@@ -918,9 +909,8 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 
         NSString *wantType = [self lgEffectiveFilterType];
         Class filterCls = NSClassFromString(@"CAFilter");
-        CGFloat blurRadius = self.lgNativeBlurRadiusOverride
-            ? self.lgNativeBlurRadiusOverride.doubleValue
-            : LGNativeBlurRadiusForFilterType(_lgFilterType ?: wantType);
+        // Match the Cover Sheet's native blur, not the individual host's old material.
+        CGFloat blurRadius = LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
 
         if (_filterAttached && layer.filters.count > 0 && _nativeBlurView &&
             fabs(blurRadius - _nativeBlurRadius) <= 0.01) {

@@ -567,22 +567,9 @@ float2 backdropSampleUV(float2 capturePx,
                         constant Uniforms &u,
                         float zoomMix)
 {
-    float2 sampleUV;
-    if (isCoverSheet || u.useGlyphMask > 0.5) {
-        sampleUV = (capturePx + displacementPx) / u.resolution;
-    } else {
-        float2 screenPx = u.cardOrigin + logicalPx + displacementPx;
-        float2 mapped   = u.samplingTransformOffset
-                        + screenPx.x * u.samplingTransformX
-                        + screenPx.y * u.samplingTransformY;
-        float2 imgPx    = mapped - u.wallpaperOrigin;
-        sampleUV = imgPx / u.wallpaperResolution;
-
-        int ori = int(round(u.samplingOrientation));
-        if      (ori == 2) sampleUV = float2(1.0 - sampleUV.x, 1.0 - sampleUV.y);
-        else if (ori == 3) sampleUV = float2(1.0 - sampleUV.y,       sampleUV.x);
-        else if (ori == 4) sampleUV = float2(      sampleUV.y,  1.0 - sampleUV.x);
-    }
+    // All hosts sample the live capture directly, as the Cover Sheet does.
+    // Rotation of the Cover Sheet is still handled by its geometry branch.
+    float2 sampleUV = (capturePx + displacementPx) / u.resolution;
 
     float zoom = max(u.backdropZoom, 0.01);
     if (u.shapeSize.x > 0.5 && u.shapeSize.y > 0.5) {
@@ -822,13 +809,8 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
 
     float normDisp = 0.0;
     if (distFromSide < bezel) {
-        if (u.useGlyphMask > 2.5) {
-            float t = saturate(distFromSide / max(bezel, 0.001));
-            normDisp = 1.0 - t * t * (3.0 - 2.0 * t);
-        } else {
-            normDisp = quartzGlassEdgeProfile(distFromSide,
-                                              min(max(u.glassThickness, 1.0), bezel));
-        }
+        normDisp = quartzGlassEdgeProfile(distFromSide,
+                                          min(max(u.glassThickness, 1.0), bezel));
     }
     if ((isCoverSheet && dir.y <= -abs(dir.x)) ||
         (isKeyboard && dir.y >= abs(dir.x))) normDisp = 0.0;
@@ -915,21 +897,13 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
 
     float3 outRGB = mix(bg.rgb, u.tintColor.rgb, u.tintColor.a);
-    if (u.useGlyphMask > 2.5) {
-        float clockHighlight = quartzGlassHighlight(distFromSide, bezel, dir,
-                                                    1.85,
-                                                    -1.57079632679) * edgeOpacity;
-        outRGB += float3(clockHighlight * 1.15);
-    } else {
-        float highlight = quartzGlassHighlight(distFromSide, bezel, dir,
-                                               u.fresnelGlareStrength,
-                                               -1.57079632679) *
-                          edgeOpacity;
-        float luminance = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
-        highlight *= mix(0.32, 1.0, luminance);
-        highlight = min(highlight, 0.20);
-        outRGB = 1.0 - (1.0 - outRGB) * (1.0 - highlight);
-    }
+    float highlight = quartzGlassHighlight(distFromSide, bezel, dir,
+                                           u.fresnelGlareStrength,
+                                           -1.57079632679) * edgeOpacity;
+    float luminance = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
+    highlight *= mix(0.32, 1.0, luminance);
+    highlight = min(highlight, 0.20);
+    outRGB = 1.0 - (1.0 - outRGB) * (1.0 - highlight);
     if (subShape && distFromSide <= u.borderWidthPixels)
         outRGB = 1.0 - (1.0 - outRGB) * 0.82;
     return float4(clamp(outRGB, 0.0, 1.0), edgeOpacity);
@@ -1446,6 +1420,8 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     bool darkTint = false;
     const LGHostParams *hp = lgHostParamsForAtom(ftype, &darkTint);
+    // Keep the host identity and radius routing; use one live optical material.
+    const LGHostParams *material = &g_hostParams[LGHostIdentifierCoverSheet];
     float shortestF = fminf((float)w, (float)h);
 
     auto radiusIt = g_radiusRoutes.find(ftype);
@@ -1456,14 +1432,14 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.borderWidthPixels = pixelsPerPoint;
     lu.bezelWidth      = fminf(hp->bezelWidthPoints * pixelsPerPoint,
                                shortestF * 0.5f);
-    lu.glassThickness     = hp->glassThickness;
-    lu.refractionScale    = hp->refractionScale;
-    lu.refractiveIndex    = hp->refractiveIndex;
-    lu.dispersionStrength = hp->dispersionStrength;
+    lu.glassThickness     = material->glassThickness;
+    lu.refractionScale    = material->refractionScale;
+    lu.refractiveIndex    = material->refractiveIndex;
+    lu.dispersionStrength = material->dispersionStrength;
     lu.fresnelGlareStrength = g_fresnelGlareStrength > 0.0f
         ? g_fresnelGlareStrength : 0.35f;
-    lu.tintColor          = darkTint ? simd_make_float4(hp->darkTintR, hp->darkTintG, hp->darkTintB, hp->darkTintStrength)
-                                  : simd_make_float4(hp->tintR, hp->tintG, hp->tintB, hp->tintStrength);
+    lu.tintColor          = darkTint ? simd_make_float4(material->darkTintR, material->darkTintG, material->darkTintB, material->darkTintStrength)
+                                  : simd_make_float4(material->tintR, material->tintG, material->tintB, material->tintStrength);
 
     if (!strcmp(hp->prefPrefix, "Keyboard")) {
         static int keyboardGeometryLogs = 0;
@@ -1593,6 +1569,20 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                   state.originXRatio, state.originYRatio, state.pixelsPerPoint,
                   w, h, lu.useGlyphMask, lu.lensOrigin.x, lu.lensOrigin.y,
                   lu.radius);
+        }
+    }
+
+    // Scale the Cover Sheet bevel to each host's real bounds. Never stretch
+    // small buttons, icons or pills into a full-screen Cover Sheet geometry.
+    if (strcmp(hp->prefPrefix, "CoverSheet") != 0) {
+        if (strcmp(hp->prefPrefix, "Clock") != 0 || !clockMask) {
+            float glassShortest = shortestF;
+            if (lu.shapeSize.x > 0.5f && lu.shapeSize.y > 0.5f)
+                glassShortest = fminf(lu.shapeSize.x, lu.shapeSize.y);
+            else
+                glassShortest *= lu.shapeScale;
+            lu.bezelWidth = fminf(material->bezelWidthPoints * pixelsPerPoint,
+                                  glassShortest * 0.24f);
         }
     }
 
