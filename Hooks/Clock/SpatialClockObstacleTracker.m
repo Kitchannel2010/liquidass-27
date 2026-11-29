@@ -203,7 +203,7 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
         if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) continue;
         
 
-        if (CGRectGetWidth(frame) < 140.0 || CGRectGetHeight(frame) < 20.0) continue;
+        if (CGRectGetWidth(frame) < (pad ? 40.0 : 140.0) || CGRectGetHeight(frame) < (pad ? 12.0 : 20.0)) continue;
         
         if (CGRectGetMaxY(frame) <= -100.0) continue;
         // Empty notification cells and offscreen wrapper views can report a
@@ -213,6 +213,7 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
             NSString *name = NSStringFromClass(view.class);
             if (![name containsString:@"NCNotificationShortLookView"] &&
                 ![name containsString:@"NCNotificationLongLookView"] &&
+                ![name containsString:@"NCNotificationListHeaderTitleView"] &&
                 ![name containsString:@"MRUArtworkView"]) continue;
             if (!CGRectIntersectsRect(frame, container.bounds)) continue;
         }
@@ -224,8 +225,9 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
         
         if (CGRectGetMinY(frame) >= nearestTop) continue;
         
-        if (CGRectGetMaxX(frame) <= CGRectGetMinX(horizontalBand) ||
-            CGRectGetMinX(frame) >= CGRectGetMaxX(horizontalBand)) continue;
+        if (!(pad && [NSStringFromClass(view.class) containsString:@"NCNotificationListHeaderTitleView"]) &&
+            (CGRectGetMaxX(frame) <= CGRectGetMinX(horizontalBand) ||
+             CGRectGetMinX(frame) >= CGRectGetMaxX(horizontalBand))) continue;
         
         nearestTop = CGRectGetMinY(frame);
         nearestView = view;
@@ -242,8 +244,9 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
         // obstacles affect scale; never push the clock into its native date.
         CGFloat height = MAX(1.0, CGRectGetHeight(clock.bounds));
         if (nearestTop != CGFLOAT_MAX) {
-            CGFloat available = nearestTop - baseClockTop - 8.0;
-            rawTargetProgress = MAX(0.0, MIN(1.0, available / height));
+            CGFloat available = nearestTop - baseClockTop - 20.0;
+            CGFloat desiredFill = available / MAX(1.0, height - 18.0);
+            rawTargetProgress = MAX(0.0, MIN(1.0, (desiredFill - 0.20) / 0.80));
         }
     } else if (nearestTop == CGFLOAT_MAX || nearestTop >= 355.0f) {
         rawTargetProgress = 1.0;

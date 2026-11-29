@@ -625,7 +625,28 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float edgeOpacity;
     bool subShape = false;
     float cornerBlend = 0.0;
-    if (u.useGlyphMask > 2.5) {
+    if (u.useGlyphMask > 3.5) {
+        // The mask is generated in UIKit coordinates. Only rotate it if the
+        // backing texture is actually transposed, not merely when the iPad is landscape.
+        int orientation = int(round(u.samplingOrientation));
+        float2 clockUV = localUV;
+        if (orientation == 3) clockUV = float2(localUV.y, 1.0 - localUV.x);
+        else if (orientation == 4) clockUV = float2(1.0 - localUV.y, localUV.x);
+        float4 maskSample = glyphMask.sample(s, clockUV);
+        if (maskSample.a < 0.005) return src.sample(s, captureUV);
+        float2 normal = maskSample.rg * 2.0 - 1.0;
+        if (orientation == 3) normal = float2(-normal.y, normal.x);
+        else if (orientation == 4) normal = float2(normal.y, -normal.x);
+        float nlen = length(normal);
+        dir = nlen > 0.02 ? normal / nlen : float2(0.0);
+        float2 maskSize = float2(glyphMask.get_width(), glyphMask.get_height());
+        if (orientation == 3 || orientation == 4) maskSize = maskSize.yx;
+        float2 pixelScale = u.resolution / max(maskSize, float2(1.0));
+        distFromSide = maskSample.b * (255.0 / 4.0) * min(pixelScale.x, pixelScale.y);
+        signedDistance = -distFromSide;
+        edgeOpacity = maskSample.a;
+        if (nlen <= 0.02) distFromSide = max(distFromSide, bezel);
+    } else if (u.useGlyphMask > 2.5) {
         float maskAspect = float(glyphMask.get_height()) / max(float(glyphMask.get_width()), 1.0f);
         float fullH = float(W) * maskAspect;
         float topOffset = max(0.0f, fullH - float(H));
@@ -1028,7 +1049,7 @@ static void lgRefreshClockMaskFromSharedMemory(void) {
         size_t available = g_clockSharedMaskMappingSize - sizeof(snapshot);
         uint64_t expectedBytes = (snapshot.version >= 3) ? (pixelCount * 4) : pixelCount;
         if (snapshot.magic != 0x4c474d34 ||
-            (snapshot.version != 1 && snapshot.version != 2 && snapshot.version != 3) ||
+            (snapshot.version != 1 && snapshot.version != 2 && snapshot.version != 3 && snapshot.version != 4) ||
             !snapshot.width || !snapshot.height ||
             snapshot.pixelBytes != expectedBytes || snapshot.pixelBytes > available ||
             snapshot.capacity < snapshot.pixelBytes ||
@@ -1500,11 +1521,38 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     id<MTLTexture> clockMask = nil;
     if (!strcmp(hp->prefPrefix, "Clock")) {
         clockMask = lgClockMaskTexture(device);
-        lu.useGlyphMask = clockMask ? ((g_clockMaskVersion >= 3) ? 3.0f : 1.0f) : 0.f;
+        lu.useGlyphMask = clockMask ? ((g_clockMaskVersion >= 4) ? 4.0f : ((g_clockMaskVersion >= 3) ? 3.0f : 1.0f)) : 0.f;
+        if (clockMask && g_clockMaskVersion >= 4) {
+            float captureAspect = (float)w / fmaxf(1.0f, (float)h);
+            float maskAspect = (float)clockMask.width / fmaxf(1.0f, (float)clockMask.height);
+            float sameError = fabsf(logf(captureAspect / maskAspect));
+            float swappedError = fabsf(logf(captureAspect * maskAspect));
+            lu.samplingOrientation = 1.0f;
+            if (swappedError + 0.12f < sameError) {
+                LGCoverSheetSharedState state = {};
+                if (LGCoverSheetReadSharedState(&state) &&
+                    (state.deviceOrientation == 3u || state.deviceOrientation == 4u)) {
+                    lu.samplingOrientation = (float)state.deviceOrientation;
+                }
+            }
+            // A clock stroke is much narrower than the Cover Sheet edge.
+            // Keep its optical displacement within the stroke and avoid RGB splitting.
+            lu.dispersionStrength = fminf(material->dispersionStrength, 0.65f);
+            lu.refractionScale = fminf(material->refractionScale, 1.0f);
+        }
         if (clockMask) {
             float maskPointWidth = (float)clockMask.width / g_clockMaskImageScale;
             float pixelsPerPoint = maskPointWidth > 0.0f ? (float)w / maskPointWidth : 1.0f;
-            lu.bezelWidth = fmaxf(1.0f, g_clockMaskBezelWidthPoints * pixelsPerPoint);
+            if (g_clockMaskVersion >= 4) {
+                float mw = (float)clockMask.width, mh = (float)clockMask.height;
+                if (lu.samplingOrientation == 3.0f || lu.samplingOrientation == 4.0f) {
+                    float tmp = mw; mw = mh; mh = tmp;
+                }
+                pixelsPerPoint = g_clockMaskImageScale * fminf((float)w / mw, (float)h / mh);
+                lu.bezelWidth = fmaxf(1.0f, fminf(10.0f, g_clockMaskBezelWidthPoints) * pixelsPerPoint);
+            } else {
+                lu.bezelWidth = fmaxf(1.0f, g_clockMaskBezelWidthPoints * pixelsPerPoint);
+            }
             static int s_clockLogCount = 0;
             if (s_clockLogCount++ < 15) {
                 lglog("CLOCK RENDER: w=%llu h=%llu maskW=%zu maskH=%zu ver=%u bezel=%.1f",

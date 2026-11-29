@@ -495,7 +495,7 @@ static void *LGClockSharedMaskMapping(void) {
     return mapping;
 }
 
-static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int w, int h) {
+static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int w, int h, float quantization) {
     if (!binaryMask || !distOut || w <= 0 || h <= 0) return;
     
     static int *s_gBuf = NULL;
@@ -580,7 +580,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
                 if (alpha < 0.99f && d <= 1.5f) {
                     d = alpha;
                 }
-                int val = (int)roundf(d * 16.0f);
+                int val = (int)roundf(d * quantization);
                 distOut[idx] = (uint8_t)(val > 255 ? 255 : (val < 0 ? 0 : val));
             }
             if (u == t[q]) q--;
@@ -593,7 +593,9 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
     uint32_t width = (uint32_t)ceil(size.width * scale);
     uint32_t height = (uint32_t)ceil(size.height * scale);
     size_t bytes = (size_t)width * height;
-    if (!bytes || bytes > kLGClockSharedMaskCapacity) return NO;
+    BOOL tablet = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    size_t payloadBytes = tablet ? bytes * 4 : bytes;
+    if (!bytes || payloadBytes > kLGClockSharedMaskCapacity) return NO;
 
     static uint8_t *s_maskAlphaBuf = NULL;
     static size_t s_maskAlphaCap = 0;
@@ -622,7 +624,9 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         s_maskDistBuf = resized;
         s_maskDistCap = bytes;
     }
-    computeMeijsterEDT(s_maskAlphaBuf, s_maskDistBuf, width, height);
+    // v4: distance in quarter-pixel units, plus continuous outward normals
+    // and independent antialiased coverage. Keep the old format on phones.
+    computeMeijsterEDT(s_maskAlphaBuf, s_maskDistBuf, width, height, tablet ? 4.0f : 16.0f);
 
     void *mapping = LGClockSharedMaskMapping();
     if (!mapping || mapping == MAP_FAILED) return NO;
@@ -633,15 +637,38 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
     if (sequence & 1) sequence++;
     __atomic_store_n(&header->sequence, sequence + 1, __ATOMIC_RELEASE);
     header->magic = 0x4c474d34;
-    header->version = 2;
+    header->version = tablet ? 4 : 2;
     header->capacity = kLGClockSharedMaskCapacity;
-    header->generation = ++s_maskGeneration;
+    s_maskGeneration = MAX(s_maskGeneration, header->generation) + 1;
+    header->generation = s_maskGeneration;
     header->width = width;
     header->height = height;
-    header->pixelBytes = bytes;
+    header->pixelBytes = payloadBytes;
     header->imageScale = (float)scale;
     header->bezelWidthPoints = (float)bezelWidth;
-    memcpy((uint8_t *)mapping + sizeof(*header), s_maskDistBuf, bytes);
+    uint8_t *payload = (uint8_t *)mapping + sizeof(*header);
+    if (tablet) {
+        for (uint32_t y = 0; y < height; y++) {
+            for (uint32_t x = 0; x < width; x++) {
+                size_t i = (size_t)y * width + x;
+                size_t left = x > 0 ? i - 1 : i;
+                size_t right = x + 1 < width ? i + 1 : i;
+                size_t above = y > 0 ? i - width : i;
+                size_t below = y + 1 < height ? i + width : i;
+                float dx = (float)s_maskDistBuf[left] - (float)s_maskDistBuf[right];
+                float dy = (float)s_maskDistBuf[above] - (float)s_maskDistBuf[below];
+                float len = hypotf(dx, dy);
+                if (len > 0.001f) { dx /= len; dy /= len; }
+                else { dx = 0.0f; dy = 0.0f; }
+                payload[i * 4] = (uint8_t)roundf(127.5f * (dx + 1.0f));
+                payload[i * 4 + 1] = (uint8_t)roundf(127.5f * (dy + 1.0f));
+                payload[i * 4 + 2] = s_maskDistBuf[i];
+                payload[i * 4 + 3] = s_maskAlphaBuf[i];
+            }
+        }
+    } else {
+        memcpy(payload, s_maskDistBuf, bytes);
+    }
     __atomic_store_n(&header->sequence, sequence + 2, __ATOMIC_RELEASE);
     return YES;
 }
@@ -725,7 +752,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
                 // The tablet canvas already encodes the target screen-relative size.
                 // Do not multiply that size by the legacy phone font-size preference.
                 // Compression only applies when a real visible platter overlaps.
-                CGFloat fill = 0.48 + 0.52 * MAX(0.0, MIN(1.0, p));
+                CGFloat fill = 0.20 + 0.80 * MAX(0.0, MIN(1.0, p));
                 CGFloat targetW = self.bounds.size.width * 0.86 * fill;
                 CGFloat targetH = (self.bounds.size.height - 18.0) * fill;
                 CGFloat sx = targetW / currentWidth;
