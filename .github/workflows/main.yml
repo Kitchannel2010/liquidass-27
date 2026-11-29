@@ -10,7 +10,7 @@ on:
       scheme:
         description: "scheme"
         required: false
-        default: "all"
+        default: "rootless"
         type: choice
         options:
           - all
@@ -28,7 +28,9 @@ jobs:
         id: set-matrix
         run: |
           SCHEME="${{ github.event.inputs.scheme }}"
-          if [ -z "$SCHEME" ] || [ "$SCHEME" = "all" ]; then
+          if [ -z "$SCHEME" ]; then
+            echo 'matrix=["rootless"]' >> $GITHUB_OUTPUT
+          elif [ "$SCHEME" = "all" ]; then
             echo 'matrix=["rootless","rootful","roothide"]' >> $GITHUB_OUTPUT
           else
             echo "matrix=[\"$SCHEME\"]" >> $GITHUB_OUTPUT
@@ -63,16 +65,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: theos/sdks
-          key: theos-sdks-16.5
+          key: theos-sdks-16.5-git-v1
 
       - name: download sdks
         if: steps.cache-sdks.outputs.cache-hit != 'true'
         run: |
-          curl -LO https://github.com/theos/sdks/archive/master.zip
-          unzip -q master.zip
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git sdk-source
+          git -C sdk-source sparse-checkout set iPhoneOS16.5.sdk
           mkdir -p theos/sdks
-          mv sdks-master/*.sdk theos/sdks/
-          rm -rf master.zip sdks-master
+          mv sdk-source/iPhoneOS16.5.sdk theos/sdks/
+          test -d theos/sdks/iPhoneOS16.5.sdk/usr/include
+          rm -rf sdk-source
 
       - name: set THEOS env var
         run: echo "THEOS=$GITHUB_WORKSPACE/theos" >> $GITHUB_ENV
