@@ -263,6 +263,10 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     if (!settingsObj) return;
     SpatialClockSettings *settings = (SpatialClockSettings *)settingsObj;
     
+    if (fabs(_blurRadius - settings.blurRadius) < 0.001 &&
+        fabs(_bezelWidth - settings.bezelWidth) < 0.001 &&
+        fabs(_refractionAmount - settings.refractionAmount) < 0.001 &&
+        fabs(_refractionIndex - settings.refractionIndex) < 0.001) return;
     _blurRadius = settings.blurRadius;
     _bezelWidth = settings.bezelWidth;
     _refractionAmount = settings.refractionAmount;
@@ -413,7 +417,8 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     _timeString = [timeString copy];
     
     BOOL canAnimate = NO;
-    if ((self.isLiveOnScreen || self.window != nil) &&
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad &&
+        (self.isLiveOnScreen || self.window != nil) &&
         oldTimeString.length == timeString.length &&
         _currentDigitLayouts.count == timeString.length &&
         !_isTransitioning) {
@@ -705,7 +710,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
                                                                            contentBounds:&contentBounds];
         if (!layouts.count) return;
         
-        if (!self.isInlineWithDate && self.bounds.size.width > 100.0 && self.bounds.size.height > 100.0) {
+        if (!self.isInlineWithDate && self.bounds.size.width > 100.0 && self.bounds.size.height >= 48.0) {
             CGFloat maxAllowedWidth = self.bounds.size.width - 44.0; 
             CGFloat maxAllowedHeight = self.bounds.size.height - 16.0;
             CGFloat currentWidth = CGRectGetWidth(contentBounds);
@@ -716,7 +721,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
                 CGFloat scaleH = maxAllowedHeight / currentHeight;
                 CGFloat scale = MIN(scaleW, scaleH);
                 
-                pointSize = floor(pointSize * scale);
+                pointSize = MAX(1.0, floor(pointSize * scale));
                 font = [store fontAtPointSize:pointSize
                                        weight:self.userWeight
                                         width:widthAxis
@@ -774,10 +779,15 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         
         [CATransaction commit];
         
+        // The render-key already avoids identical work. Republish on every
+        // changed iPad layout, including rotation and minute changes at partial compression.
         static CGFloat s_lastPublishedP = -1.0;
-        if (forceSpecular || fabs(p - s_lastPublishedP) > 0.04 || p >= 0.999 || p <= 0.001) {
+        BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+        if (pad || forceSpecular || fabs(p - s_lastPublishedP) > 0.04 || p >= 0.999 || p <= 0.001) {
             s_lastPublishedP = p;
-            [self publishSharedMaskForPath:glyphPath size:activeBounds.size scale:1.0 bezelWidth:self.bezelWidth];
+            [self publishSharedMaskForPath:glyphPath size:activeBounds.size
+                                     scale:pad ? MAX(1.0, UIScreen.mainScreen.scale) : 1.0
+                                bezelWidth:self.bezelWidth];
         }
         
         if (specularImg) CGImageRelease(specularImg);

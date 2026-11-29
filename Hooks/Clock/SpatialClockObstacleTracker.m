@@ -3,7 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *container) {
-    if (!view || !container || !view.window) {
+    if (!view || !container || !view.window || view.window != container.window) {
         return CGRectNull;
     }
     if (view.hidden || view.alpha < 0.05) return CGRectNull;
@@ -163,7 +163,7 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
 
 - (void)recalculateCompression {
     if (self.isArtworkExpanded) {
-        // artwork
+        self.displayLink.paused = YES;
         return;
     }
     
@@ -172,8 +172,9 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
     if (!clock || !container || !clock.window) return;
     
     UIView *dateView = self.dateView;
-    CGFloat baseClockTop = 116.0;
-    if (dateView && dateView.window) {
+    BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+    CGFloat baseClockTop = pad ? CGRectGetMinY(clock.frame) : 116.0;
+    if (!pad && dateView && dateView.window) {
         CGRect dateFrame = SpatialGetPresentationFrameInContainer(dateView, container);
         if (!CGRectIsNull(dateFrame) && !CGRectIsEmpty(dateFrame) && CGRectGetWidth(dateFrame) > 50.0) {
             if (dateFrame.origin.y >= 40.0 && dateFrame.origin.y <= 110.0) {
@@ -191,7 +192,8 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
     
     const CGFloat kClearanceMargin = 24.0; 
     const CGFloat kTopPadding = 6.0;       
-    CGFloat clockMaxHeight = (clock.fullExpandedHeight > 100.0) ? clock.fullExpandedHeight : 330.0;
+    CGFloat clockMaxHeight = pad ? CGRectGetHeight(clock.bounds)
+        : ((clock.fullExpandedHeight > 100.0) ? clock.fullExpandedHeight : 330.0);
     CGFloat clockMaxReach = baseClockTop + clockMaxHeight + kClearanceMargin + kTopPadding;
     
     for (UIView *view in self.obstacleViews) {
@@ -222,7 +224,15 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
     CGFloat targetTop = baseClockTop;
     CGFloat rawTargetProgress = 1.0;
     
-    if (nearestTop == CGFLOAT_MAX || nearestTop >= 355.0f) {
+    if (pad) {
+        // iPad notifications may be alongside the clock. Only overlapping
+        // obstacles affect scale; never push the clock into its native date.
+        CGFloat height = MAX(1.0, CGRectGetHeight(clock.bounds));
+        if (nearestTop != CGFLOAT_MAX) {
+            CGFloat available = nearestTop - baseClockTop - 8.0;
+            rawTargetProgress = MAX(0.0, MIN(1.0, available / height));
+        }
+    } else if (nearestTop == CGFLOAT_MAX || nearestTop >= 355.0f) {
         rawTargetProgress = 1.0;
         targetTop = baseClockTop;
     } else {
@@ -276,7 +286,7 @@ static CGRect SpatialGetPresentationFrameInContainer(UIView *view, UIView *conta
         clock.frame = CGRectMake(curFrame.origin.x, newY, curFrame.size.width, curFrame.size.height);
     }
     
-    if (self.dateView && !self.isArtworkExpanded) {
+    if (!pad && self.dateView && !self.isArtworkExpanded) {
         if (!CGAffineTransformIsIdentity(self.dateView.transform)) {
             self.dateView.transform = CGAffineTransformIdentity;
         }
