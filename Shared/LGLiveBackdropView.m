@@ -538,7 +538,7 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 // overlay can hide the entire refracting rim. Feather only the inner region.
 - (void)updateNativeBlurInteriorMask {
     if (!_nativeBlurView) return;
-    LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
+    enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
     if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad ||
         host == LGHostIdentifierClock || host == LGHostIdentifierCoverSheet) {
         _nativeBlurView.layer.mask = nil;
@@ -595,7 +595,7 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 
 - (void)updateNativeBlurOverlayWithRadius:(CGFloat)radius {
     NSString *method = LGCurrentBackdropBlurMethod();
-    LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
+    enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
     BOOL isCC = (host == LGHostIdentifierControlCenter);
     // The iPad spatial clock already has its own blur layer. Avoid a second
     // overlay on its tightly synchronized glyph capture.
