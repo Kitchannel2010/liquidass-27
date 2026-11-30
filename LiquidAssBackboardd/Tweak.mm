@@ -1152,13 +1152,16 @@ lgClockMaskTexture(__unsafe_unretained id<MTLDevice> device) {
         g_clockMaskTexture.pixelFormat != pixelFormat ||
         g_clockMaskTexture.width != width ||
         g_clockMaskTexture.height != height ||
-        g_clockMaskTexture.device != device) {
+        g_clockMaskTexture.device != device ||
+        (version >= 4 && g_clockMaskUploadedGeneration != g_clockMaskGeneration)) {
         MTLTextureDescriptor *descriptor =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixelFormat
                                                                width:width
                                                               height:height
                                                            mipmapped:NO];
         descriptor.usage = MTLTextureUsageShaderRead;
+        // Never replace texels of a tablet mask already retained by an
+        // in-flight CA command buffer. A new generation owns a new texture.
         g_clockMaskTexture = [device newTextureWithDescriptor:descriptor];
         g_clockMaskUploadedGeneration = 0;
     }
