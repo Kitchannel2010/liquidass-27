@@ -312,6 +312,7 @@ typedef struct {
     float       fresnelGlareStrength;
     float       borderWidthPixels;
     simd_float4 tintColor;
+    simd_float4 dockCore; // x: blur radius in pixels, y: Dock flag; aligned to 16 bytes
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -470,6 +471,7 @@ struct Uniforms {
     float  fresnelGlareStrength;
     float  borderWidthPixels;
     float4 tintColor;
+    float4 dockCore;
 };
 
 float quartzGlassEdgeProfile(float distanceFromEdge,
@@ -838,6 +840,35 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
                                                  : min(R * 1.528, shortest * 0.5);
         float taper = cornerBlend * cornerBlend * (3.0 - 2.0 * cornerBlend);
         bezel = mix(bezel, min(bezel, cornerScale), taper);
+    }
+
+    // ONLY the Dock's flat interior gets blurred. Every pixel in its original
+    // optical bezel continues through the unchanged refraction/dispersion path.
+    // The extra blur taps read the original live capture, not a second filter.
+    if (u.dockCore.y > 0.5 && u.dockCore.x > 0.01 &&
+        distFromSide >= bezel) {
+        float4 raw = src.sample(s, captureUV);
+        float2 d = u.dockCore.x / max(u.resolution, float2(1.0));
+        float4 blurred = raw * 0.20;
+        blurred += (src.sample(s, captureUV + float2(d.x, 0.0)) +
+                    src.sample(s, captureUV - float2(d.x, 0.0)) +
+                    src.sample(s, captureUV + float2(0.0, d.y)) +
+                    src.sample(s, captureUV - float2(0.0, d.y))) * 0.10;
+        blurred += (src.sample(s, captureUV + d) +
+                    src.sample(s, captureUV - d) +
+                    src.sample(s, captureUV + float2(d.x, -d.y)) +
+                    src.sample(s, captureUV + float2(-d.x, d.y))) * 0.07;
+        blurred += (src.sample(s, captureUV + float2(d.x * 2.0, 0.0)) +
+                    src.sample(s, captureUV - float2(d.x * 2.0, 0.0)) +
+                    src.sample(s, captureUV + float2(0.0, d.y * 2.0)) +
+                    src.sample(s, captureUV - float2(0.0, d.y * 2.0))) * 0.03;
+        float t = smoothstep(bezel, bezel + max(2.0, bezel * 0.35), distFromSide);
+        float4 core = mix(raw, blurred, t);
+        core.rgb = mix(core.rgb, u.tintColor.rgb, u.tintColor.a);
+        // The original optical region uses shape coverage, not sampled alpha.
+        // Use the same coverage in the interior to avoid transparent holes.
+        core.a = edgeOpacity;
+        return core;
     }
 
     // The tablet clock needs a continuous optical shoulder and rim.
@@ -1260,6 +1291,7 @@ static uint32_t g_darkAtoms[kHostCount];
 static bool         g_hostParamsInit = false;
 static float        g_fresnelGlareStrength = 0.5f;
 static float        g_coverSheetCornerRadiusPoints = 64.0f;
+static float        g_dockCoreBlurPoints = 12.0f;
 
 struct LGRadiusRoute { int host; float radiusRatio; bool dark; };
 static std::unordered_map<uint32_t, LGRadiusRoute> g_radiusRoutes;
@@ -1362,6 +1394,10 @@ static void lgReloadHostPrefs(void) {
     if ([coverSheetCornerRadius isKindOfClass:[NSNumber class]]) {
         g_coverSheetCornerRadiusPoints = fmaxf(0.0f, coverSheetCornerRadius.floatValue);
     }
+    NSNumber *dockBlur = prefs[@"Dock.Blur"];
+    float dockRadius = [dockBlur isKindOfClass:NSNumber.class] ? dockBlur.floatValue : 12.0f;
+    g_dockCoreBlurPoints = [prefs[@"Renderer.BackdropBlurMethod"] isEqual:@"none"]
+        ? 0.f : fminf(50.f, fmaxf(0.f, dockRadius));
     int overrides = 0;
     for (int i = 0; i < kHostCount; i++) {
         uint32_t keepAtom = g_hostParamsInit ? g_hostParams[i].atom : 0;
@@ -1497,6 +1533,9 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.radius          = radiusRatio * shortestF;
     float pixelsPerPoint = fmaxf(0.1f, scale * 2.0f);
     lu.borderWidthPixels = pixelsPerPoint;
+    bool isDock = strcmp(hp->prefPrefix, "Dock") == 0;
+    lu.dockCore = simd_make_float4(isDock ? g_dockCoreBlurPoints * pixelsPerPoint : 0.f,
+                                  isDock ? 1.f : 0.f, 0.f, 0.f);
     lu.bezelWidth      = fminf(hp->bezelWidthPoints * pixelsPerPoint,
                                shortestF * 0.5f);
     lu.glassThickness     = material->glassThickness;

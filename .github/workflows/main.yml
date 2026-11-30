@@ -85,6 +85,21 @@ jobs:
           brew install ldid make
           echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
 
+      - name: validate embedded Metal shader
+        run: |
+          python3 -c 'from pathlib import Path; s=Path("LiquidAssBackboardd/Tweak.mm").read_text(); Path("/tmp/liquidglass.metal").write_text(s.split("R\"MSL(",1)[1].split(")MSL\"",1)[0])'
+          if xcrun --sdk iphoneos metal -std=ios-metal2.3 -c /tmp/liquidglass.metal -o /tmp/liquidglass.air > /tmp/lg-metal.log 2>&1; then
+            cat /tmp/lg-metal.log
+            echo "Embedded shader compiled successfully"
+          else
+            cat /tmp/lg-metal.log
+            if grep -Eiq 'missing Metal Toolchain|unable to find utility|cannot find.*metal|MetalToolchain.*download' /tmp/lg-metal.log; then
+              echo "::warning::Runner Metal compiler unavailable; device will compile the embedded shader at runtime"
+            else
+              exit 1
+            fi
+          fi
+
       - name: build (${{ matrix.scheme }})
         run: |
           SCHEME_FLAG=""

@@ -90,8 +90,8 @@ static void dockUpdateHomeButtonBorder(LGLiveBackdropView *glass,
 static void configureDockGlass(UIView *material, LGLiveBackdropView *glass) {
     // home button docks use a border instead of specular
     LGDockMode mode = dockModeForMaterial(material);
-    BOOL homeButtonDock = mode == LGDockModeRegular &&
-                          !dockIsFullScreenPhone(material);
+    BOOL homeButtonDock = UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad &&
+                          mode == LGDockModeRegular && !dockIsFullScreenPhone(material);
     glass.lgSpecularEnabledOverride = homeButtonDock ? @NO : nil;
     dockUpdateHomeButtonBorder(glass, homeButtonDock);
     LGLog(@"[Dock] injected mode=%ld homeButton=%d material=%@ glass=%@",
