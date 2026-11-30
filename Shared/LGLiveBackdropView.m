@@ -364,6 +364,8 @@ static const CGFloat kLGGlassSpecularInset = 0.90;
     CAShapeLayer    *_edge;
     UIView          *_nativeBlurView;
     CGFloat          _nativeBlurRadius;
+    NSString        *_dockAppliedFilterType;
+    CGFloat          _dockAppliedBlurRadius;
     BOOL             _backdropConfigured;
     BOOL             _filterAttached;
     uint32_t         _lgId;
@@ -860,11 +862,28 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 
         NSString *wantType = [self lgEffectiveFilterType];
         Class filterCls = NSClassFromString(@"CAFilter");
-        // Match the Cover Sheet's native blur, not the individual host's old material.
-        CGFloat blurRadius = LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
-
-        if (_filterAttached && layer.filters.count > 0 && _nativeBlurView &&
-            fabs(blurRadius - _nativeBlurRadius) <= 0.01) {
+        // Keep the exact pre-blur glass renderer. For Dock only, apply
+        // the system Gaussian to the backdrop INPUT, before the glass filter.
+        // A child backdrop drawn on top would obscure the refracted result.
+        BOOL isDock = LGHostIdentifierForFilterType(_lgFilterType.UTF8String) == LGHostIdentifierDock;
+        CGFloat blurRadius = isDock
+            ? (self.lgNativeBlurRadiusOverride ? MAX(0.0, self.lgNativeBlurRadiusOverride.doubleValue)
+                                               : LGNativeBlurRadiusForFilterType(_lgFilterType))
+            : LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
+        if (isDock && [LGCurrentBackdropBlurMethod() isEqualToString:@"none"]) blurRadius = 0.0;
+        blurRadius = MIN(50.0, blurRadius);
+        if (isDock) {
+            if (_nativeBlurView) {
+                [_nativeBlurView removeFromSuperview];
+                _nativeBlurView = nil;
+                _nativeBlurRadius = 0.0;
+            }
+            NSUInteger expectedCount = blurRadius > 0.01 ? 2 : 1;
+            if (_filterAttached && layer.filters.count == expectedCount &&
+                [_dockAppliedFilterType isEqualToString:wantType] &&
+                fabs(blurRadius - _dockAppliedBlurRadius) <= 0.01) return;
+        } else if (_filterAttached && layer.filters.count > 0 && _nativeBlurView &&
+                   fabs(blurRadius - _nativeBlurRadius) <= 0.01) {
             return;
         }
 
@@ -883,10 +902,30 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             @catch (...) {}
         }
 
-        layer.filters = @[glassFilter];
+        if (isDock) {
+            id inputBlur = nil;
+            if (blurRadius > 0.01) {
+                inputBlur = ((id (*)(Class, SEL, NSString *))objc_msgSend)(
+                    filterCls, NSSelectorFromString(@"filterWithType:"), @"gaussianBlur");
+                if (inputBlur) {
+                    @try {
+                        [inputBlur setValue:@(blurRadius) forKey:@"inputRadius"];
+                        [inputBlur setValue:@YES forKey:@"inputNormalizeEdges"];
+                    } @catch (__unused NSException *exception) { inputBlur = nil; }
+                }
+            }
+            // Original custom refraction remains the last filter, with no
+            // alpha mask, tint wash or extra Metal render encoder.
+            layer.filters = inputBlur ? @[inputBlur, glassFilter] : @[glassFilter];
+            _dockAppliedFilterType = [wantType copy];
+            _dockAppliedBlurRadius = inputBlur ? blurRadius : 0.0;
+            LGLog(@"[Dock] original glass last; input blur=%.2f filters=%lu",
+                  _dockAppliedBlurRadius, (unsigned long)layer.filters.count);
+        } else {
+            layer.filters = @[glassFilter];
+            [self updateNativeBlurOverlayWithRadius:blurRadius];
+        }
         _filterAttached = YES;
-
-        [self updateNativeBlurOverlayWithRadius:blurRadius];
         [[NSNotificationCenter defaultCenter]
             postNotificationName:@"LGLiveBackdropViewFilterDidAttach" object:self];
     } @catch (NSException *e) {
