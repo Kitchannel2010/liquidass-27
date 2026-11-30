@@ -593,6 +593,9 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     constexpr sampler s(filter::linear, address::clamp_to_edge);
 
     float2 localUV = (float2(gid) + 0.5) / float2(W, H);
+    // A capture with incompatible geometry must never sample an unrelated
+    // glyph mask. Keep the live backdrop unchanged until CA settles.
+    if (u.useGlyphMask > 6.5) return src.sample(s, localUV);
     bool isCoverSheet = u.useGlyphMask < -0.5;
     bool isKeyboard = u.useGlyphMask > 0.0 && u.useGlyphMask < 0.5;
     float2 captureUV = localUV;
@@ -1584,6 +1587,10 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                     }
                 }
             }
+            float orientedMaskAspect = (lu.samplingOrientation == 3.0f || lu.samplingOrientation == 4.0f)
+                ? 1.0f / maskAspect : maskAspect;
+            if (fabsf(logf(captureAspect / orientedMaskAspect)) > 0.18f)
+                lu.useGlyphMask = 7.0f;
             // A clock stroke is much narrower than the Cover Sheet edge.
             // Keep its optical displacement within the stroke and avoid RGB splitting.
             lu.dispersionStrength = fminf(material->dispersionStrength, 0.65f);

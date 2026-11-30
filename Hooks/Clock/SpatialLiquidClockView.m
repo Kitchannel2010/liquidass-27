@@ -227,6 +227,10 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
 
 @property (nonatomic, assign) CGFloat fullExpandedHeight;
 @property (nonatomic, assign) CGFloat tabletGlyphHeight;
+@property (nonatomic, assign) CGFloat tabletRenderedFill;
+@property (nonatomic, assign) NSUInteger tabletOpticsEpoch;
+@property (nonatomic, assign) BOOL tabletOpticsDeferred;
+@property (nonatomic, copy) NSString *tabletGeometryKey;
 
 @property (nonatomic, copy) NSString *lastRenderKey;
 @property (nonatomic, assign) CGSize lastLayoutSize;
@@ -277,7 +281,7 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
         self.blurView.blurRadius = self.blurRadius;
     }
     if (self.refractionView) {
-        self.refractionView.alpha = (self.refractionAmount > 0.05) ? 1.0 : 0.0;
+        self.refractionView.alpha = (!self.tabletOpticsDeferred && self.refractionAmount > 0.05) ? 1.0 : 0.0;
     }
     
     self.lastRenderKey = nil;
@@ -307,7 +311,7 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     if (fabs(_refractionAmount - refractionAmount) > 0.01) {
         _refractionAmount = refractionAmount;
         if (self.refractionView) {
-            self.refractionView.alpha = (refractionAmount > 0.05) ? 1.0 : 0.0;
+            self.refractionView.alpha = (!self.tabletOpticsDeferred && refractionAmount > 0.05) ? 1.0 : 0.0;
         }
         self.lastRenderKey = nil;
         [self updateClockForceSpecular:YES];
@@ -331,7 +335,8 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     _glassContainerView = [[UIView alloc] initWithFrame:self.bounds];
     _glassContainerView.userInteractionEnabled = NO;
     _glassContainerView.backgroundColor = [UIColor clearColor];
-    _glassContainerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _glassContainerView.autoresizingMask = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+        ? UIViewAutoresizingNone : (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
     _glassContainerView.layer.actions = nullActions;
     [self addSubview:_glassContainerView];
     
@@ -448,12 +453,30 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     }
 }
 
-// All tablet layers share a fixed local glyph coordinate space. During
-// scrolling, transform the complete optical stack rather than publish a new
-// global mask while Backboardd may still be rendering the previous frame.
+// A transformed CABackdropLayer may capture in render-server coordinates
+// different from its local glyph mask. Do not display that mismatched pass.
+// Coalesce motion events, then rebuild a tightly bounded, untransformed
+// live Metal surface at the actual settled size.
+- (void)deferTabletOptics {
+    self.tabletOpticsDeferred = YES;
+    self.refractionView.alpha = 0.0;
+    NSUInteger epoch = ++self.tabletOpticsEpoch;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.window || epoch != strongSelf.tabletOpticsEpoch) return;
+        strongSelf.tabletOpticsDeferred = NO;
+        strongSelf.lastRenderKey = nil;
+        [strongSelf updateClockForceSpecular:YES];
+        [strongSelf.refractionView lgInvalidateFilterContents];
+    });
+}
+
 - (void)applyTabletClockCompression {
     CGFloat fill = 0.20 + 0.80 * MAX(0.0, MIN(1.0, self.compressionProgress));
-    CGAffineTransform transform = CGAffineTransformMakeScale(fill, fill);
+    CGFloat relative = fill / MAX(0.01, self.tabletRenderedFill);
+    CGAffineTransform transform = CGAffineTransformMakeScale(relative, relative);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.glassContainerView.layer.affineTransform = transform;
@@ -468,6 +491,7 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
         _compressionProgress = clamped;
         if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
             !self.isInlineWithDate && self.tabletGlyphHeight > 0.0) {
+            [self deferTabletOptics];
             [self applyTabletClockCompression];
         } else {
             [self updateClock];
@@ -708,6 +732,8 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
     if (_isTransitioning) {
         return;
     }
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
+        !self.isInlineWithDate && self.tabletOpticsDeferred) return;
     if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad)
         self.lastRenderKey = nil;
     [self updateClockForceSpecular:YES];
@@ -733,10 +759,25 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         // Avoid publishing a mask for an unattached or inactive clock.
         if (tabletCanvas && !self.window) return;
         UIInterfaceOrientation sceneOrientation = self.window.windowScene.interfaceOrientation;
-        BOOL landscapeCanvas = tabletCanvas && (UIInterfaceOrientationIsLandscape(sceneOrientation) ||
-            (sceneOrientation == UIInterfaceOrientationUnknown &&
-             self.window.bounds.size.width > self.window.bounds.size.height));
+        // Use the actual layout container's orientation; a UIWindowScene may
+        // still report the previous interface orientation during rotation.
+        CGSize containerSize = self.superview.bounds.size;
+        BOOL landscapeCanvas = tabletCanvas && containerSize.width > containerSize.height;
+        if (tabletCanvas) {
+            NSString *geometryKey = [NSString stringWithFormat:@"%.1f|%.1f|%d|%ld",
+                self.bounds.size.width, self.bounds.size.height, landscapeCanvas, (long)sceneOrientation];
+            BOOL changed = ![geometryKey isEqualToString:self.tabletGeometryKey];
+            BOOL hadGeometry = self.tabletGeometryKey != nil;
+            if (changed) {
+                self.tabletGeometryKey = geometryKey;
+                if (hadGeometry) [self deferTabletOptics];
+            } else if (self.tabletOpticsDeferred && self.tabletGlyphHeight > 0.0) {
+                [self applyTabletClockCompression];
+                return;
+            }
+        }
         CGFloat p = tabletCanvas ? 1.0 : self.compressionProgress;
+        CGFloat tabletFill = 0.20 + 0.80 * MAX(0.0, MIN(1.0, self.compressionProgress));
         CGFloat heightAxis = 100.0;
         CGFloat widthAxis = 100.0;
         CGFloat pointSize = 84.0;
@@ -748,7 +789,7 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         } else {
             CGFloat t = MAX(0.0, MIN(1.0, p));
             
-            CGFloat maxHeightAxis = landscapeCanvas ? 280.0 : 380.0;
+            CGFloat maxHeightAxis = landscapeCanvas ? 175.0 : 380.0;
             heightAxis = 100.0 + (maxHeightAxis - 100.0) * t;
             
             CGFloat sNorm = MAX(0.0, MIN(1.0, t / 0.60));
@@ -763,8 +804,8 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         NSString *renderKey = [NSString stringWithFormat:@"%@|%.1f|%.1f|%.1f|%.1f|%.1f|%d|%.1f|%.1f|%.1f|%.1f|%.1f",
                                self.timeString, pointSize, self.userWeight, widthAxis, heightAxis, self.userSoftness, self.isInlineWithDate, self.bounds.size.width, self.bounds.size.height, self.blurRadius, self.bezelWidth, self.refractionAmount];
         if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
-            renderKey = [renderKey stringByAppendingFormat:@"|orientation=%ld",
-                         (long)self.window.windowScene.interfaceOrientation];
+            renderKey = [renderKey stringByAppendingFormat:@"|orientation=%ld|fill=%.4f",
+                         (long)sceneOrientation, tabletFill];
         }
         if ([renderKey isEqualToString:self.lastRenderKey]) {
             if (tabletCanvas) [self applyTabletClockCompression];
@@ -798,8 +839,8 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
                 // The tablet canvas already encodes the target screen-relative size.
                 // Do not multiply that size by the legacy phone font-size preference.
                 // Compression only applies when a real visible platter overlaps.
-                CGFloat targetW = self.bounds.size.width * 0.86;
-                CGFloat targetH = self.bounds.size.height - 18.0;
+                CGFloat targetW = self.bounds.size.width * 0.86 * tabletFill;
+                CGFloat targetH = (self.bounds.size.height - 18.0) * tabletFill;
                 CGFloat sx = targetW / currentWidth;
                 CGFloat sy = targetH / CGRectGetHeight(contentBounds);
                 // Use native font proportions in landscape. Portrait keeps
@@ -842,9 +883,12 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         
         // Update measured heights
         _currentContentHeight = CGRectGetHeight(contentBounds);
-        if (tabletCanvas) self.tabletGlyphHeight = _currentContentHeight;
+        if (tabletCanvas) {
+            self.tabletRenderedFill = tabletFill;
+            self.tabletGlyphHeight = _currentContentHeight / MAX(0.01, tabletFill);
+        }
         if (p >= 0.95 && _currentContentHeight > 100.0) {
-            _fullExpandedHeight = _currentContentHeight;
+            _fullExpandedHeight = tabletCanvas ? self.tabletGlyphHeight : _currentContentHeight;
         }
 
         CGMutablePathRef glyphPath = CGPathCreateMutable();
@@ -859,8 +903,20 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         CGFloat activeHeight = ceil(maxY + 12.0);
         if (activeHeight > self.bounds.size.height) activeHeight = self.bounds.size.height;
         if (activeHeight < 40.0) activeHeight = 40.0;
-        if (tabletCanvas) activeHeight = self.bounds.size.height;
         CGRect activeRect = CGRectMake(0.0, 0.0, self.bounds.size.width, activeHeight);
+        if (tabletCanvas) {
+            // Limit capture and mask to exactly the same local rectangle,
+            // with a small margin for refraction at the outside of the glyph.
+            CGRect tight = CGRectIntersection(self.bounds, CGRectIntegral(CGRectInset(CGPathGetBoundingBox(glyphPath), -12.0, -12.0)));
+            if (!CGRectIsEmpty(tight) && !CGRectIsNull(tight)) {
+                CGAffineTransform translate = CGAffineTransformMakeTranslation(-CGRectGetMinX(tight), -CGRectGetMinY(tight));
+                CGMutablePathRef localPath = CGPathCreateMutable();
+                CGPathAddPath(localPath, &translate, glyphPath);
+                CGPathRelease(glyphPath);
+                glyphPath = localPath;
+                activeRect = tight;
+            }
+        }
         CGRect activeBounds = CGRectMake(0.0, 0.0, activeRect.size.width, activeRect.size.height);
 
         // Render specular highlight synchronously on every frame so rims stay 100% in lockstep with clock resizing
@@ -870,9 +926,10 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         [CATransaction setDisableActions:YES];
         
         if (tabletCanvas) {
+            self.glassContainerView.layer.affineTransform = CGAffineTransformIdentity;
             self.glassContainerView.layer.anchorPoint = CGPointMake(0.5, 0.0);
             self.glassContainerView.layer.bounds = activeBounds;
-            self.glassContainerView.layer.position = CGPointMake(CGRectGetMidX(activeRect), 0.0);
+            self.glassContainerView.layer.position = CGPointMake(CGRectGetMidX(activeRect), CGRectGetMinY(activeRect));
         } else {
             self.glassContainerView.layer.affineTransform = CGAffineTransformIdentity;
             self.glassContainerView.layer.anchorPoint = CGPointMake(0.5, 0.5);
@@ -888,9 +945,10 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         [self.glyphMaskLayer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
         
         if (tabletCanvas) {
+            self.specularHighlightLayer.affineTransform = CGAffineTransformIdentity;
             self.specularHighlightLayer.anchorPoint = CGPointMake(0.5, 0.0);
             self.specularHighlightLayer.bounds = activeBounds;
-            self.specularHighlightLayer.position = CGPointMake(CGRectGetMidX(activeRect), 0.0);
+            self.specularHighlightLayer.position = CGPointMake(CGRectGetMidX(activeRect), CGRectGetMinY(activeRect));
         } else {
             self.specularHighlightLayer.affineTransform = CGAffineTransformIdentity;
             self.specularHighlightLayer.anchorPoint = CGPointMake(0.5, 0.5);
@@ -913,6 +971,22 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         if (tabletCanvas) [self applyTabletClockCompression];
         [CATransaction commit];
         if (published) self.lastRenderKey = renderKey;
+        if (tabletCanvas) {
+            self.refractionView.alpha = 0.0;
+            if (published && !self.tabletOpticsDeferred) {
+                NSUInteger epoch = self.tabletOpticsEpoch;
+                __weak typeof(self) weakSelf = self;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf || !strongSelf.window || strongSelf.tabletOpticsDeferred ||
+                        epoch != strongSelf.tabletOpticsEpoch ||
+                        ![strongSelf.lastRenderKey isEqualToString:renderKey]) return;
+                    [strongSelf.refractionView lgInvalidateFilterContents];
+                    strongSelf.refractionView.alpha = strongSelf.refractionAmount > 0.05 ? 1.0 : 0.0;
+                });
+            }
+        }
         
         if (specularImg) CGImageRelease(specularImg);
         CGPathRelease(glyphPath);
