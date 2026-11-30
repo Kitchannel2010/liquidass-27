@@ -8,7 +8,7 @@ TWEAK_NAME = LiquidAssBackboardd
 
 LiquidAssBackboardd_FILES     = $(wildcard *.mm)
 LiquidAssBackboardd_CFLAGS    = -fobjc-arc -std=c++17 -fno-objc-arc-exceptions
-LiquidAssBackboardd_FRAMEWORKS = Metal QuartzCore CoreFoundation
+LiquidAssBackboardd_FRAMEWORKS = Metal MetalPerformanceShaders QuartzCore CoreFoundation
 LiquidAssBackboardd_LDFLAGS   = -lc++
 ifeq ($(THEOS_PACKAGE_SCHEME),roothide)
 LiquidAssBackboardd_LIBRARIES += roothide
