@@ -26,7 +26,7 @@ typedef struct {
     X(Default,        "dylv.liquidglass.refraction",   "Default",         28.0f / 220.0f, 20.00f,    108.0f, 2.6f, 1.80f, 1.0f, 0.85f, 2.00f, "#FFFFFF1A", "#00000000") \
     X(FolderIcon,     "dylv.liquidglass.folder",       "FolderIcon",      28.0f / 220.0f, 13.75f,    108.0f, 2.6f, 1.80f, 1.0f, 0.85f, 0.00f, "#FFFFFF1A", "#00000000") \
     X(OpenFolder,     "dylv.liquidglass.openfolder",   "OpenFolder",      28.0f / 220.0f, 36.00f,    108.0f, 2.6f, 1.80f, 1.0f, 0.85f, 0.00f, "#FFFFFF1A", "#00000000") \
-    X(Dock,           "dylv.liquidglass.dock",         "Dock",            0.35f,          17.50f,    120.0f, 2.6f, 1.60f, 16.0f, 0.85f, 0.00f, "#FFFFFF1A", "#00000000") \
+    X(Dock,           "dylv.liquidglass.dock",         "Dock",            0.35f,          17.50f,    120.0f, 2.6f, 1.60f, 1.0f, 0.85f, 0.00f, "#FFFFFF1A", "#00000000") \
     X(Banner,         "dylv.liquidglass.banner",       "Banner",          28.0f / 220.0f, 20.75f,    132.0f, 1.6f, 1.60f, 1.0f, 0.85f, 0.00f, "#FFFFFFCC", "#00000080") \
     X(Notification,   "dylv.liquidglass.notification", "Notification",    28.0f / 220.0f, 20.75f,    132.0f, 1.6f, 1.60f, 1.0f, 0.85f, 0.00f, "#FFFFFF00", "#00000000") \
     X(ControlCenter,  "dylv.liquidglass.cc",           "ControlCenter",   28.0f / 220.0f, 15.50f,    120.0f, 1.8f, 1.60f, 1.0f, 0.85f, 2.00f, "#FFFFFF1A", "#00000000") \

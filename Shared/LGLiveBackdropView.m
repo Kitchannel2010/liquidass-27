@@ -363,11 +363,7 @@ static const CGFloat kLGGlassSpecularInset = 0.90;
     CAShapeLayer    *_specularMask;
     CAShapeLayer    *_edge;
     UIView          *_nativeBlurView;
-    UIView          *_dockBlurContainer;
-    UIView          *_dockBlurWash;
-    CGFloat          _dockMaskRadius;
     CGFloat          _nativeBlurRadius;
-    NSString        *_attachedFilterType;
     BOOL             _backdropConfigured;
     BOOL             _filterAttached;
     uint32_t         _lgId;
@@ -536,73 +532,9 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     return @"adjustable";
 }
 
-// Only the central portion receives native blur. This mask is geometry,
- // not a rendered glass image; the outer optical band stays live Metal.
-- (void)updateDockBlurCoreMask {
-    if (!_dockBlurContainer || CGRectIsEmpty(self.bounds)) return;
-    CGRect bounds = CGRectMake(0.0, 0.0, self.bounds.size.width, self.bounds.size.height);
-    CGFloat shortest = MIN(bounds.size.width, bounds.size.height);
-    CGFloat radius = MIN(MAX(0.0, self.layer.cornerRadius), shortest * 0.5);
-    _dockBlurContainer.frame = bounds;
-    _dockBlurWash.frame = bounds;
-    _dockBlurWash.backgroundColor = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
-        ? [UIColor colorWithWhite:0.0 alpha:0.22]
-        : [UIColor colorWithWhite:1.0 alpha:0.18];
-    CALayer *mask = _dockBlurContainer.layer.mask;
-    if (mask && CGRectEqualToRect(mask.bounds, bounds) && fabs(_dockMaskRadius - radius) < 0.5) return;
-
-    CGFloat rim = MIN(12.0, shortest * 0.16);
-    CGFloat feather = MIN(10.0, shortest * 0.14);
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.opaque = NO;
-    format.scale = 2.0;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format];
-    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        CGContextRef cg = context.CGContext;
-        CGContextSetBlendMode(cg, kCGBlendModeCopy);
-        const NSInteger steps = 24;
-        for (NSInteger i = 1; i <= steps; i++) {
-            CGFloat t = (CGFloat)i / (CGFloat)steps;
-            CGFloat inset = rim + feather * t;
-            CGRect rect = CGRectInset(bounds, inset, inset);
-            if (CGRectIsEmpty(rect)) break;
-            CGFloat corner = MAX(0.0, radius - inset);
-            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:corner];
-            CGContextSetRGBFillColor(cg, 1.0, 1.0, 1.0, t * t * (3.0 - 2.0 * t));
-            CGContextAddPath(cg, path.CGPath);
-            CGContextFillPath(cg);
-        }
-    }];
-    if (!image.CGImage) return;
-    if (!mask) mask = [CALayer layer];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    mask.frame = bounds;
-    mask.contents = (__bridge id)image.CGImage;
-    mask.contentsScale = format.scale;
-    mask.contentsGravity = kCAGravityResize;
-    _dockBlurContainer.layer.mask = mask;
-    _dockMaskRadius = radius;
-    [CATransaction commit];
-}
-
 - (void)updateNativeBlurOverlayWithRadius:(CGFloat)radius {
     NSString *method = LGCurrentBackdropBlurMethod();
-    enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
-    BOOL isCC = (host == LGHostIdentifierControlCenter);
-    BOOL isDock = (host == LGHostIdentifierDock);
-    // Dock uses a dedicated masked native core. Other integrated surfaces
-    // keep their existing Metal blur.
-    if (isDock && radius > 0.01)
-        radius = MIN(50.0, radius + 12.0 * (1.0 - exp(-radius)));
-    if (host == LGHostIdentifierWidgets ||
-        host == LGHostIdentifierBanner || host == LGHostIdentifierNotification ||
-        host == LGHostIdentifierTabBar || host == LGHostIdentifierTabBarSelection)
-        radius = 0.0;
-    // The iPad spatial clock already has its own blur layer. Avoid a second
-    // overlay on its tightly synchronized glyph capture.
-    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
-        host == LGHostIdentifierClock) radius = 0.0;
+    BOOL isCC = (LGHostIdentifierForFilterType(_lgFilterType.UTF8String) == LGHostIdentifierControlCenter);
     if (isCC) {
         method = @"material";
     }
@@ -612,9 +544,6 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             _nativeBlurView = nil;
             _nativeBlurRadius = 0.0;
         }
-        [_dockBlurContainer removeFromSuperview];
-        _dockBlurContainer = nil;
-        _dockBlurWash = nil;
         return;
     }
 
@@ -636,26 +565,7 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     if (!_nativeBlurView) {
         _nativeBlurView = [[expectedClass alloc] initWithFrame:self.bounds blurRadius:radius];
         _nativeBlurView.userInteractionEnabled = NO;
-    }
-    if (isDock) {
-        if (!_dockBlurContainer) {
-            _dockBlurContainer = [[UIView alloc] initWithFrame:self.bounds];
-            _dockBlurContainer.userInteractionEnabled = NO;
-            _dockBlurContainer.backgroundColor = UIColor.clearColor;
-            [self insertSubview:_dockBlurContainer atIndex:0];
-            _dockBlurWash = [[UIView alloc] initWithFrame:self.bounds];
-            _dockBlurWash.userInteractionEnabled = NO;
-        }
-        if (_nativeBlurView.superview != _dockBlurContainer)
-            [_dockBlurContainer insertSubview:_nativeBlurView atIndex:0];
-        if (_dockBlurWash.superview != _dockBlurContainer)
-            [_dockBlurContainer addSubview:_dockBlurWash];
-        [self updateDockBlurCoreMask];
-    } else {
-        if (_nativeBlurView.superview != self) [self insertSubview:_nativeBlurView atIndex:0];
-        [_dockBlurContainer removeFromSuperview];
-        _dockBlurContainer = nil;
-        _dockBlurWash = nil;
+        [self insertSubview:_nativeBlurView atIndex:0];
     }
 
     [CATransaction begin];
@@ -721,12 +631,8 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     NSString *curve = isCircleOrPill ? kCACornerCurveCircular : (self.layer.cornerCurve ?: kCACornerCurveContinuous);
     self.layer.cornerCurve = curve;
 
-    // Share optical refraction, not the Cover Sheet's default-disabled
-    // specular mode. Restore independent rims and explicit host overrides.
-    NSNumber *override = self.lgSpecularEnabledOverride;
-    LGGlassRimMode mode = override
-        ? (override.boolValue ? LGGlassRimModeGlass : LGGlassRimModeNone)
-        : LGGlassRimModeForFilterType(_lgFilterType);
+    // Use the Cover Sheet's rim policy for all glass surfaces.
+    LGGlassRimMode mode = LGGlassRimModeForFilterType(@"dylv.liquidglass.coversheet");
     const LGHostDefinition *host = LGHostDefinitionForFilterType(_lgFilterType.UTF8String);
     if (host == &kLGHostRegistry[LGHostIdentifierClock]) return;
 
@@ -797,7 +703,7 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             @0.72, @0.82, @0.91, @0.965, @1.0
         ];
         if (_nativeBlurView) {
-            [self.layer insertSublayer:_fresnelGlareLayer above:(_dockBlurContainer ?: _nativeBlurView).layer];
+            [self.layer insertSublayer:_fresnelGlareLayer above:_nativeBlurView.layer];
         } else {
             [self.layer insertSublayer:_fresnelGlareLayer atIndex:0];
         }
@@ -825,11 +731,6 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
         [self.layer addSublayer:_specularLayer];
     }
 
-    // The original native blur remains full-size. Keep rim layers above
-    // it, including when the blur view is recreated after a mode change.
-    if (_nativeBlurView && _fresnelGlareLayer) {
-        [self.layer insertSublayer:_fresnelGlareLayer above:(_dockBlurContainer ?: _nativeBlurView).layer];
-    }
     if (_darkEdgeLayer && _specularLayer) {
         [self.layer insertSublayer:_darkEdgeLayer below:_specularLayer];
     }
@@ -959,17 +860,11 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 
         NSString *wantType = [self lgEffectiveFilterType];
         Class filterCls = NSClassFromString(@"CAFilter");
-        // Optical refraction is unified, but native blur remains independently
-        // adjustable for each host, including custom view rule overrides.
-        CGFloat blurRadius = self.lgNativeBlurRadiusOverride
-            ? MAX(0.0, self.lgNativeBlurRadiusOverride.doubleValue)
-            : LGNativeBlurRadiusForFilterType(_lgFilterType ?: wantType);
+        // Match the Cover Sheet's native blur, not the individual host's old material.
+        CGFloat blurRadius = LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
 
-        if (_filterAttached && layer.filters.count > 0 &&
-            [_attachedFilterType isEqualToString:wantType]) {
-            // Refresh the blur overlay independently, including method changes
-            // and radius zero, without unnecessarily reattaching the shader.
-            [self updateNativeBlurOverlayWithRadius:blurRadius];
+        if (_filterAttached && layer.filters.count > 0 && _nativeBlurView &&
+            fabs(blurRadius - _nativeBlurRadius) <= 0.01) {
             return;
         }
 
@@ -989,7 +884,6 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
         }
 
         layer.filters = @[glassFilter];
-        _attachedFilterType = [wantType copy];
         _filterAttached = YES;
 
         [self updateNativeBlurOverlayWithRadius:blurRadius];
