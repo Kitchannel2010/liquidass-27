@@ -860,11 +860,16 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 
         NSString *wantType = [self lgEffectiveFilterType];
         Class filterCls = NSClassFromString(@"CAFilter");
-        // Match the Cover Sheet's native blur, not the individual host's old material.
-        CGFloat blurRadius = LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
+        // Optical refraction is unified, but native blur remains independently
+        // adjustable for each host, including custom view rule overrides.
+        CGFloat blurRadius = self.lgNativeBlurRadiusOverride
+            ? MAX(0.0, self.lgNativeBlurRadiusOverride.doubleValue)
+            : LGNativeBlurRadiusForFilterType(_lgFilterType ?: wantType);
 
-        if (_filterAttached && layer.filters.count > 0 && _nativeBlurView &&
-            fabs(blurRadius - _nativeBlurRadius) <= 0.01) {
+        if (_filterAttached && layer.filters.count > 0) {
+            // Refresh the blur overlay independently, including method changes
+            // and radius zero, without unnecessarily reattaching the shader.
+            [self updateNativeBlurOverlayWithRadius:blurRadius];
             return;
         }
 
