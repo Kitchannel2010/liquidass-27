@@ -1586,7 +1586,9 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     else if (!strcmp(hp->prefPrefix, "TabBar")) blurHost = LGHostIdentifierTabBar;
     else if (!strcmp(hp->prefPrefix, "TabBarSelection")) blurHost = LGHostIdentifierTabBarSelection;
     if (blurHost >= 0) {
-        float blurPoints = g_integratedBlurRadius[blurHost];
+        // Dock has a separate native Gaussian core with a feathered mask.
+        // Keep its Metal pass sharp and independent of the fill slider.
+        float blurPoints = blurHost == LGHostIdentifierDock ? 0.f : g_integratedBlurRadius[blurHost];
         lu.integratedBlur = simd_make_float4(blurPoints * pixelsPerPoint,
             g_integratedBlurSaturation, g_integratedBlurHaze,
             blurHost == LGHostIdentifierDock ? 1.f : 0.f);

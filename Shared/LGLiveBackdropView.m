@@ -363,6 +363,9 @@ static const CGFloat kLGGlassSpecularInset = 0.90;
     CAShapeLayer    *_specularMask;
     CAShapeLayer    *_edge;
     UIView          *_nativeBlurView;
+    UIView          *_dockBlurContainer;
+    UIView          *_dockBlurWash;
+    CGFloat          _dockMaskRadius;
     CGFloat          _nativeBlurRadius;
     NSString        *_attachedFilterType;
     BOOL             _backdropConfigured;
@@ -533,13 +536,66 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     return @"adjustable";
 }
 
+// Only the central portion receives native blur. This mask is geometry,
+ // not a rendered glass image; the outer optical band stays live Metal.
+- (void)updateDockBlurCoreMask {
+    if (!_dockBlurContainer || CGRectIsEmpty(self.bounds)) return;
+    CGRect bounds = CGRectMake(0.0, 0.0, self.bounds.size.width, self.bounds.size.height);
+    CGFloat shortest = MIN(bounds.size.width, bounds.size.height);
+    CGFloat radius = MIN(MAX(0.0, self.layer.cornerRadius), shortest * 0.5);
+    _dockBlurContainer.frame = bounds;
+    _dockBlurWash.frame = bounds;
+    _dockBlurWash.backgroundColor = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
+        ? [UIColor colorWithWhite:0.0 alpha:0.22]
+        : [UIColor colorWithWhite:1.0 alpha:0.18];
+    CALayer *mask = _dockBlurContainer.layer.mask;
+    if (mask && CGRectEqualToRect(mask.bounds, bounds) && fabs(_dockMaskRadius - radius) < 0.5) return;
+
+    CGFloat rim = MIN(12.0, shortest * 0.16);
+    CGFloat feather = MIN(10.0, shortest * 0.14);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    format.scale = 2.0;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        CGContextSetBlendMode(cg, kCGBlendModeCopy);
+        const NSInteger steps = 24;
+        for (NSInteger i = 1; i <= steps; i++) {
+            CGFloat t = (CGFloat)i / (CGFloat)steps;
+            CGFloat inset = rim + feather * t;
+            CGRect rect = CGRectInset(bounds, inset, inset);
+            if (CGRectIsEmpty(rect)) break;
+            CGFloat corner = MAX(0.0, radius - inset);
+            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:corner];
+            CGContextSetRGBFillColor(cg, 1.0, 1.0, 1.0, t * t * (3.0 - 2.0 * t));
+            CGContextAddPath(cg, path.CGPath);
+            CGContextFillPath(cg);
+        }
+    }];
+    if (!image.CGImage) return;
+    if (!mask) mask = [CALayer layer];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    mask.frame = bounds;
+    mask.contents = (__bridge id)image.CGImage;
+    mask.contentsScale = format.scale;
+    mask.contentsGravity = kCAGravityResize;
+    _dockBlurContainer.layer.mask = mask;
+    _dockMaskRadius = radius;
+    [CATransaction commit];
+}
+
 - (void)updateNativeBlurOverlayWithRadius:(CGFloat)radius {
     NSString *method = LGCurrentBackdropBlurMethod();
     enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
     BOOL isCC = (host == LGHostIdentifierControlCenter);
-    // These hosts now blur inside the Metal pass, preserving the refracted
-    // rim. Do not composite a second backdrop over the shader result.
-    if (host == LGHostIdentifierDock || host == LGHostIdentifierWidgets ||
+    BOOL isDock = (host == LGHostIdentifierDock);
+    // Dock uses a dedicated masked native core. Other integrated surfaces
+    // keep their existing Metal blur.
+    if (isDock && radius > 0.01)
+        radius = MIN(50.0, radius + 12.0 * (1.0 - exp(-radius)));
+    if (host == LGHostIdentifierWidgets ||
         host == LGHostIdentifierBanner || host == LGHostIdentifierNotification ||
         host == LGHostIdentifierTabBar || host == LGHostIdentifierTabBarSelection)
         radius = 0.0;
@@ -556,6 +612,9 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             _nativeBlurView = nil;
             _nativeBlurRadius = 0.0;
         }
+        [_dockBlurContainer removeFromSuperview];
+        _dockBlurContainer = nil;
+        _dockBlurWash = nil;
         return;
     }
 
@@ -577,7 +636,26 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     if (!_nativeBlurView) {
         _nativeBlurView = [[expectedClass alloc] initWithFrame:self.bounds blurRadius:radius];
         _nativeBlurView.userInteractionEnabled = NO;
-        [self insertSubview:_nativeBlurView atIndex:0];
+    }
+    if (isDock) {
+        if (!_dockBlurContainer) {
+            _dockBlurContainer = [[UIView alloc] initWithFrame:self.bounds];
+            _dockBlurContainer.userInteractionEnabled = NO;
+            _dockBlurContainer.backgroundColor = UIColor.clearColor;
+            [self insertSubview:_dockBlurContainer atIndex:0];
+            _dockBlurWash = [[UIView alloc] initWithFrame:self.bounds];
+            _dockBlurWash.userInteractionEnabled = NO;
+        }
+        if (_nativeBlurView.superview != _dockBlurContainer)
+            [_dockBlurContainer insertSubview:_nativeBlurView atIndex:0];
+        if (_dockBlurWash.superview != _dockBlurContainer)
+            [_dockBlurContainer addSubview:_dockBlurWash];
+        [self updateDockBlurCoreMask];
+    } else {
+        if (_nativeBlurView.superview != self) [self insertSubview:_nativeBlurView atIndex:0];
+        [_dockBlurContainer removeFromSuperview];
+        _dockBlurContainer = nil;
+        _dockBlurWash = nil;
     }
 
     [CATransaction begin];
@@ -719,7 +797,7 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             @0.72, @0.82, @0.91, @0.965, @1.0
         ];
         if (_nativeBlurView) {
-            [self.layer insertSublayer:_fresnelGlareLayer above:_nativeBlurView.layer];
+            [self.layer insertSublayer:_fresnelGlareLayer above:(_dockBlurContainer ?: _nativeBlurView).layer];
         } else {
             [self.layer insertSublayer:_fresnelGlareLayer atIndex:0];
         }
@@ -750,7 +828,7 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     // The original native blur remains full-size. Keep rim layers above
     // it, including when the blur view is recreated after a mode change.
     if (_nativeBlurView && _fresnelGlareLayer) {
-        [self.layer insertSublayer:_fresnelGlareLayer above:_nativeBlurView.layer];
+        [self.layer insertSublayer:_fresnelGlareLayer above:(_dockBlurContainer ?: _nativeBlurView).layer];
     }
     if (_darkEdgeLayer && _specularLayer) {
         [self.layer insertSublayer:_darkEdgeLayer below:_specularLayer];
