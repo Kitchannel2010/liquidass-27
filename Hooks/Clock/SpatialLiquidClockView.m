@@ -352,7 +352,8 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     [_glassContainerView addSubview:_refractionView];
     
     _tintWashView = [[UIView alloc] initWithFrame:_glassContainerView.bounds];
-    _tintWashView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    _tintWashView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:
+        (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 0.04 : 0.10)];
     _tintWashView.userInteractionEnabled = NO;
     _tintWashView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _tintWashView.layer.actions = nullActions;
@@ -369,7 +370,7 @@ static CGImageRef LGClockGenerateSpecularImageForPath(CGPathRef path, CGSize siz
     _specularHighlightLayer.frame = self.bounds;
     _specularHighlightLayer.contentsGravity = kCAGravityResize;
     _specularHighlightLayer.contentsScale = [UIScreen mainScreen].scale;
-    _specularHighlightLayer.opacity = 0.82;
+    _specularHighlightLayer.opacity = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 0.30 : 0.82;
     _specularHighlightLayer.actions = @{
         @"contents": [NSNull null],
         @"bounds": [NSNull null],

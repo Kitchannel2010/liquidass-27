@@ -822,7 +822,9 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         bezel = mix(bezel, min(bezel, cornerScale), taper);
     }
 
-    if ((R < shortest * 0.45 || subShape || u.useGlyphMask > 2.5) && distFromSide >= bezel) {
+    // The tablet clock needs a continuous optical shoulder and rim.
+    // Other hosts retain the original fast flat-interior path.
+    if (u.useGlyphMask <= 3.5 && (R < shortest * 0.45 || subShape || u.useGlyphMask > 2.5) && distFromSide >= bezel) {
         float4 flat = src.sample(s, captureUV);
         flat.rgb = mix(flat.rgb, u.tintColor.rgb, u.tintColor.a);
         return flat;
@@ -832,6 +834,12 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     if (distFromSide < bezel) {
         normDisp = quartzGlassEdgeProfile(distFromSide,
                                           min(max(u.glassThickness, 1.0), bezel));
+        if (u.useGlyphMask > 3.5) {
+            // Smooth wider shoulder for large glyphs, zero at the inner boundary.
+            float t = saturate(distFromSide / max(bezel, 0.001));
+            float shoulder = 1.0 - t * t * (3.0 - 2.0 * t);
+            normDisp = mix(normDisp, shoulder, 0.55);
+        }
     }
     if ((isCoverSheet && dir.y <= -abs(dir.x)) ||
         (isKeyboard && dir.y >= abs(dir.x))) normDisp = 0.0;
@@ -922,8 +930,23 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
                                            u.fresnelGlareStrength,
                                            -1.57079632679) * edgeOpacity;
     float luminance = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
-    highlight *= mix(0.32, 1.0, luminance);
-    highlight = min(highlight, 0.20);
+    if (u.useGlyphMask > 3.5) {
+        // Directional Fresnel shoulder in addition to the narrow specular rim.
+        // Compute light in the glyph's logical orientation, not the texture's.
+        float2 lightNormal = dir;
+        int orientation = int(round(u.samplingOrientation));
+        if (orientation == 3) lightNormal = float2(dir.y, -dir.x);
+        else if (orientation == 4) lightNormal = float2(-dir.y, dir.x);
+        float facing = dot(lightNormal, normalize(float2(-0.55, -1.0)));
+        float rim = exp(-distFromSide / max(1.0, bezel * 0.32));
+        float broad = rim * (0.08 + 0.27 * saturate(facing)) * edgeOpacity;
+        highlight = min(0.40, highlight + broad);
+        float shade = rim * 0.09 * saturate(-facing) * edgeOpacity;
+        outRGB *= 1.0 - shade;
+    } else {
+        highlight *= mix(0.32, 1.0, luminance);
+        highlight = min(highlight, 0.20);
+    }
     outRGB = 1.0 - (1.0 - outRGB) * (1.0 - highlight);
     if (subShape && distFromSide <= u.borderWidthPixels)
         outRGB = 1.0 - (1.0 - outRGB) * 0.82;
@@ -1538,7 +1561,8 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
             // A clock stroke is much narrower than the Cover Sheet edge.
             // Keep its optical displacement within the stroke and avoid RGB splitting.
             lu.dispersionStrength = fminf(material->dispersionStrength, 0.65f);
-            lu.refractionScale = fminf(material->refractionScale, 1.0f);
+            lu.refractionScale = fminf(material->refractionScale, 1.35f);
+            lu.fresnelGlareStrength = fmaxf(lu.fresnelGlareStrength, 0.75f);
         }
         if (clockMask) {
             float maskPointWidth = (float)clockMask.width / g_clockMaskImageScale;
@@ -1549,7 +1573,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                     float tmp = mw; mw = mh; mh = tmp;
                 }
                 pixelsPerPoint = g_clockMaskImageScale * fminf((float)w / mw, (float)h / mh);
-                lu.bezelWidth = fmaxf(1.0f, fminf(10.0f, g_clockMaskBezelWidthPoints) * pixelsPerPoint);
+                lu.bezelWidth = fmaxf(1.0f, fminf(18.0f, fmaxf(12.0f, g_clockMaskBezelWidthPoints)) * pixelsPerPoint);
             } else {
                 lu.bezelWidth = fmaxf(1.0f, g_clockMaskBezelWidthPoints * pixelsPerPoint);
             }
