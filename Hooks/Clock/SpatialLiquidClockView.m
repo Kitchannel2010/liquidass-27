@@ -638,7 +638,13 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
     if (sequence & 1) sequence++;
     __atomic_store_n(&header->sequence, sequence + 1, __ATOMIC_RELEASE);
     header->magic = 0x4c474d34;
-    header->version = tablet ? 4 : 2;
+    // Record the producing scene's actual orientation in the mask format.
+    // UIInterfaceOrientation is opposite to UIDeviceOrientation in landscape.
+    UIInterfaceOrientation sceneOrientation = self.window.windowScene.interfaceOrientation;
+    BOOL landscapeMask = tablet && UIInterfaceOrientationIsLandscape(sceneOrientation);
+    header->version = landscapeMask
+        ? (sceneOrientation == UIInterfaceOrientationLandscapeRight ? 5 : 6)
+        : (tablet ? 4 : 2);
     header->capacity = kLGClockSharedMaskCapacity;
     s_maskGeneration = MAX(s_maskGeneration, header->generation) + 1;
     header->generation = s_maskGeneration;
@@ -659,8 +665,12 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
                 float dx = (float)s_maskDistBuf[left] - (float)s_maskDistBuf[right];
                 float dy = (float)s_maskDistBuf[above] - (float)s_maskDistBuf[below];
                 float len = hypotf(dx, dy);
-                if (len > 0.001f) { dx /= len; dy /= len; }
-                else { dx = 0.0f; dy = 0.0f; }
+                if (len > 0.001f) {
+                    // Retain gradient confidence on landscape masks. Full
+                    // normalization produces abrupt opposing normals at medial axes.
+                    float divisor = landscapeMask ? fmaxf(8.0f, len) : len;
+                    dx /= divisor; dy /= divisor;
+                } else { dx = 0.0f; dy = 0.0f; }
                 payload[i * 4] = (uint8_t)roundf(127.5f * (dx + 1.0f));
                 payload[i * 4 + 1] = (uint8_t)roundf(127.5f * (dy + 1.0f));
                 payload[i * 4 + 2] = s_maskDistBuf[i];
@@ -723,6 +733,10 @@ static void computeMeijsterEDT(const uint8_t *binaryMask, uint8_t *distOut, int 
         
         NSString *renderKey = [NSString stringWithFormat:@"%@|%.1f|%.1f|%.1f|%.1f|%.1f|%d|%.1f|%.1f|%.1f|%.1f|%.1f",
                                self.timeString, pointSize, self.userWeight, widthAxis, heightAxis, self.userSoftness, self.isInlineWithDate, self.bounds.size.width, self.bounds.size.height, self.blurRadius, self.bezelWidth, self.refractionAmount];
+        if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+            renderKey = [renderKey stringByAppendingFormat:@"|orientation=%ld",
+                         (long)self.window.windowScene.interfaceOrientation];
+        }
         if ([renderKey isEqualToString:self.lastRenderKey]) return;
         self.lastRenderKey = renderKey;
 

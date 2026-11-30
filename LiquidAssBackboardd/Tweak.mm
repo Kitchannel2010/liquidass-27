@@ -625,13 +625,28 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float edgeOpacity;
     bool subShape = false;
     float cornerBlend = 0.0;
+    float clockNormalConfidence = 1.0;
     if (u.useGlyphMask > 3.5) {
         // The mask is generated in UIKit coordinates. Only rotate it if the
         // backing texture is actually transposed, not merely when the iPad is landscape.
         int orientation = int(round(u.samplingOrientation));
-        float2 clockUV = localUV;
-        if (orientation == 3) clockUV = float2(localUV.y, 1.0 - localUV.x);
-        else if (orientation == 4) clockUV = float2(1.0 - localUV.y, localUV.x);
+        float2 maskSize = float2(glyphMask.get_width(), glyphMask.get_height());
+        if (orientation == 3 || orientation == 4) maskSize = maskSize.yx;
+        float2 pixelScale = u.resolution / max(maskSize, float2(1.0));
+        float2 mappedUV = localUV;
+        if (u.useGlyphMask > 4.5) {
+            // CoreAnimation can pad its capture. Match the glyph mask with
+            // isotropic scaling, rather than stretching it to the padded texture.
+            float uniformScale = min(pixelScale.x, pixelScale.y);
+            float2 extent = maskSize * max(uniformScale, 0.001);
+            mappedUV = (capturePx - (u.resolution - extent) * 0.5) / extent;
+            if (any(mappedUV < float2(0.0)) || any(mappedUV > float2(1.0)))
+                return src.sample(s, captureUV);
+            pixelScale = float2(uniformScale);
+        }
+        float2 clockUV = mappedUV;
+        if (orientation == 3) clockUV = float2(mappedUV.y, 1.0 - mappedUV.x);
+        else if (orientation == 4) clockUV = float2(1.0 - mappedUV.y, mappedUV.x);
         float4 maskSample = glyphMask.sample(s, clockUV);
         if (maskSample.a < 0.005) return src.sample(s, captureUV);
         float2 normal = maskSample.rg * 2.0 - 1.0;
@@ -639,9 +654,9 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         else if (orientation == 4) normal = float2(normal.y, -normal.x);
         float nlen = length(normal);
         dir = nlen > 0.02 ? normal / nlen : float2(0.0);
-        float2 maskSize = float2(glyphMask.get_width(), glyphMask.get_height());
-        if (orientation == 3 || orientation == 4) maskSize = maskSize.yx;
-        float2 pixelScale = u.resolution / max(maskSize, float2(1.0));
+        if (u.useGlyphMask > 4.5) {
+            clockNormalConfidence = smoothstep(0.12, 0.90, nlen);
+        }
         distFromSide = maskSample.b * (255.0 / 4.0) * min(pixelScale.x, pixelScale.y);
         signedDistance = -distFromSide;
         edgeOpacity = maskSample.a;
@@ -841,6 +856,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
             normDisp = mix(normDisp, shoulder, 0.55);
         }
     }
+    if (u.useGlyphMask > 4.5) normDisp *= clockNormalConfidence;
     if ((isCoverSheet && dir.y <= -abs(dir.x)) ||
         (isKeyboard && dir.y >= abs(dir.x))) normDisp = 0.0;
 
@@ -939,9 +955,10 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         else if (orientation == 4) lightNormal = float2(-dir.y, dir.x);
         float facing = dot(lightNormal, normalize(float2(-0.55, -1.0)));
         float rim = exp(-distFromSide / max(1.0, bezel * 0.32));
-        float broad = rim * (0.08 + 0.27 * saturate(facing)) * edgeOpacity;
-        highlight = min(0.40, highlight + broad);
-        float shade = rim * 0.09 * saturate(-facing) * edgeOpacity;
+        float confidence = u.useGlyphMask > 4.5 ? clockNormalConfidence : 1.0;
+        float broad = rim * (0.08 + 0.27 * saturate(facing)) * edgeOpacity * confidence;
+        highlight = min(0.40, highlight * confidence + broad);
+        float shade = rim * 0.09 * saturate(-facing) * edgeOpacity * confidence;
         outRGB *= 1.0 - shade;
     } else {
         highlight *= mix(0.32, 1.0, luminance);
@@ -1072,7 +1089,7 @@ static void lgRefreshClockMaskFromSharedMemory(void) {
         size_t available = g_clockSharedMaskMappingSize - sizeof(snapshot);
         uint64_t expectedBytes = (snapshot.version >= 3) ? (pixelCount * 4) : pixelCount;
         if (snapshot.magic != 0x4c474d34 ||
-            (snapshot.version != 1 && snapshot.version != 2 && snapshot.version != 3 && snapshot.version != 4) ||
+            (snapshot.version < 1 || snapshot.version > 6) ||
             !snapshot.width || !snapshot.height ||
             snapshot.pixelBytes != expectedBytes || snapshot.pixelBytes > available ||
             snapshot.capacity < snapshot.pixelBytes ||
@@ -1544,7 +1561,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     id<MTLTexture> clockMask = nil;
     if (!strcmp(hp->prefPrefix, "Clock")) {
         clockMask = lgClockMaskTexture(device);
-        lu.useGlyphMask = clockMask ? ((g_clockMaskVersion >= 4) ? 4.0f : ((g_clockMaskVersion >= 3) ? 3.0f : 1.0f)) : 0.f;
+        lu.useGlyphMask = clockMask ? ((g_clockMaskVersion >= 5) ? 5.0f : ((g_clockMaskVersion >= 4) ? 4.0f : ((g_clockMaskVersion >= 3) ? 3.0f : 1.0f))) : 0.f;
         if (clockMask && g_clockMaskVersion >= 4) {
             float captureAspect = (float)w / fmaxf(1.0f, (float)h);
             float maskAspect = (float)clockMask.width / fmaxf(1.0f, (float)clockMask.height);
@@ -1552,10 +1569,16 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
             float swappedError = fabsf(logf(captureAspect * maskAspect));
             lu.samplingOrientation = 1.0f;
             if (swappedError + 0.12f < sameError) {
-                LGCoverSheetSharedState state = {};
-                if (LGCoverSheetReadSharedState(&state) &&
-                    (state.deviceOrientation == 3u || state.deviceOrientation == 4u)) {
-                    lu.samplingOrientation = (float)state.deviceOrientation;
+                if (g_clockMaskVersion >= 5) {
+                    // Use the clock producer's scene orientation, not a possibly
+                    // inactive or stale Cover Sheet gesture state.
+                    lu.samplingOrientation = g_clockMaskVersion == 5 ? 3.0f : 4.0f;
+                } else {
+                    LGCoverSheetSharedState state = {};
+                    if (LGCoverSheetReadSharedState(&state) &&
+                        (state.deviceOrientation == 3u || state.deviceOrientation == 4u)) {
+                        lu.samplingOrientation = (float)state.deviceOrientation;
+                    }
                 }
             }
             // A clock stroke is much narrower than the Cover Sheet edge.
