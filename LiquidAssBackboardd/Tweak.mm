@@ -312,6 +312,7 @@ typedef struct {
     float       fresnelGlareStrength;
     float       borderWidthPixels;
     simd_float4 tintColor;
+    simd_float4 integratedBlur; // radius in pixels, saturation, haze, reserved
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -470,6 +471,7 @@ struct Uniforms {
     float  fresnelGlareStrength;
     float  borderWidthPixels;
     float4 tintColor;
+    float4 integratedBlur;
 };
 
 float quartzGlassEdgeProfile(float distanceFromEdge,
@@ -582,6 +584,31 @@ float2 backdropSampleUV(float2 capturePx,
         sampleUV = float2(0.5) + (sampleUV - float2(0.5)) / zoom;
     }
     return clamp(sampleUV, 0.0, 1.0);
+}
+
+// Sample a live Gaussian-like backdrop in the same pass as the optics.
+// Nine bilinear taps; keep the original sharp refraction at the outer rim.
+float4 lgBlurredBackdrop(texture2d<float, access::sample> src,
+                         float2 uv, constant Uniforms &u, float4 sharp,
+                         float distanceFromEdge, float bezel) {
+    float radius = u.integratedBlur.x;
+    float blend = smoothstep(max(0.5, bezel * 0.38),
+                             max(1.5, bezel * 0.92), distanceFromEdge);
+    if (radius <= 0.01 || blend <= 0.001) return sharp;
+    constexpr sampler bs(filter::linear, address::clamp_to_edge);
+    float2 d = (radius * 0.85) / max(u.resolution, float2(1.0));
+    float4 c = src.sample(bs, uv) * 0.25;
+    c += (src.sample(bs, uv + float2(d.x, 0.0)) +
+          src.sample(bs, uv - float2(d.x, 0.0)) +
+          src.sample(bs, uv + float2(0.0, d.y)) +
+          src.sample(bs, uv - float2(0.0, d.y))) * 0.125;
+    c += (src.sample(bs, uv + d) + src.sample(bs, uv - d) +
+          src.sample(bs, uv + float2(d.x, -d.y)) +
+          src.sample(bs, uv + float2(-d.x, d.y))) * 0.0625;
+    float lum = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+    c.rgb = clamp(mix(float3(lum), c.rgb, u.integratedBlur.y), 0.0, 1.0);
+    c.rgb = mix(c.rgb, float3(0.85), u.integratedBlur.z);
+    return mix(sharp, c, blend);
 }
 
 float4 liquidGlassPixel(texture2d<float, access::sample> src,
@@ -844,6 +871,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     // Other hosts retain the original fast flat-interior path.
     if (u.useGlyphMask <= 3.5 && (R < shortest * 0.45 || subShape || u.useGlyphMask > 2.5) && distFromSide >= bezel) {
         float4 flat = src.sample(s, captureUV);
+        flat = lgBlurredBackdrop(src, captureUV, u, flat, distFromSide, bezel);
         flat.rgb = mix(flat.rgb, u.tintColor.rgb, u.tintColor.a);
         return flat;
     }
@@ -944,6 +972,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         bg.a = accumulatedAlpha / 7.0;
     }
 
+    bg = lgBlurredBackdrop(src, greenUV, u, bg, distFromSide, bezel);
     float3 outRGB = mix(bg.rgb, u.tintColor.rgb, u.tintColor.a);
     float highlight = quartzGlassHighlight(distFromSide, bezel, dir,
                                            u.fresnelGlareStrength,
@@ -1215,6 +1244,7 @@ static void ensureUniforms(__unsafe_unretained id<MTLDevice> device, uint64_t w,
     u->dispersionStrength      = 5.0f;
     u->fresnelGlareStrength    = 0.5f;
     u->borderWidthPixels       = 2.0f;
+    u->integratedBlur          = simd_make_float4(0.f, 1.f, 0.f, 0.f);
     lglog("uniforms buffer allocated (geometry refreshed per-frame)");
 }
 
@@ -1260,6 +1290,9 @@ static uint32_t g_darkAtoms[kHostCount];
 static bool         g_hostParamsInit = false;
 static float        g_fresnelGlareStrength = 0.5f;
 static float        g_coverSheetCornerRadiusPoints = 64.0f;
+static float        g_integratedBlurRadius[kHostCount] = {};
+static float        g_integratedBlurSaturation = 1.0f;
+static float        g_integratedBlurHaze = 0.0f;
 
 struct LGRadiusRoute { int host; float radiusRatio; bool dark; };
 static std::unordered_map<uint32_t, LGRadiusRoute> g_radiusRoutes;
@@ -1362,8 +1395,18 @@ static void lgReloadHostPrefs(void) {
     if ([coverSheetCornerRadius isKindOfClass:[NSNumber class]]) {
         g_coverSheetCornerRadiusPoints = fmaxf(0.0f, coverSheetCornerRadius.floatValue);
     }
+    NSString *blurMethod = prefs[@"Renderer.BackdropBlurMethod"];
+    BOOL blurDisabled = [blurMethod isEqualToString:@"none"];
+    g_integratedBlurSaturation = [blurMethod isEqualToString:@"saturated"] ? 1.8f : 1.0f;
+    g_integratedBlurHaze = [blurMethod isEqualToString:@"frosted"] ? 0.12f :
+                          ([blurMethod isEqualToString:@"material"] ? 0.06f : 0.0f);
     int overrides = 0;
     for (int i = 0; i < kHostCount; i++) {
+        NSString *blurKey = [NSString stringWithFormat:@"%s.Blur", kHostDefaults[i].prefPrefix];
+        NSNumber *blurPref = prefs[blurKey];
+        float radius = [blurPref isKindOfClass:NSNumber.class]
+            ? blurPref.floatValue : kLGHostRegistry[i].blur;
+        g_integratedBlurRadius[i] = blurDisabled ? 0.0f : fminf(50.0f, fmaxf(0.0f, radius));
         uint32_t keepAtom = g_hostParamsInit ? g_hostParams[i].atom : 0;
         uint32_t keepDarkAtom = g_hostParamsInit ? g_darkAtoms[i] : 0;
         g_hostParams[i] = kHostDefaults[i];
@@ -1497,6 +1540,19 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.radius          = radiusRatio * shortestF;
     float pixelsPerPoint = fmaxf(0.1f, scale * 2.0f);
     lu.borderWidthPixels = pixelsPerPoint;
+    // Only the affected standard surfaces use integrated blur. Clock and
+    // Cover Sheet retain their existing dedicated rendering paths.
+    lu.integratedBlur = simd_make_float4(0.f, 1.f, 0.f, 0.f);
+    int blurHost = -1;
+    if (!strcmp(hp->prefPrefix, "Dock")) blurHost = LGHostIdentifierDock;
+    else if (!strcmp(hp->prefPrefix, "Widgets")) blurHost = LGHostIdentifierWidgets;
+    else if (!strcmp(hp->prefPrefix, "Banner")) blurHost = LGHostIdentifierBanner;
+    else if (!strcmp(hp->prefPrefix, "Notification")) blurHost = LGHostIdentifierNotification;
+    else if (!strcmp(hp->prefPrefix, "TabBar")) blurHost = LGHostIdentifierTabBar;
+    else if (!strcmp(hp->prefPrefix, "TabBarSelection")) blurHost = LGHostIdentifierTabBarSelection;
+    if (blurHost >= 0)
+        lu.integratedBlur = simd_make_float4(g_integratedBlurRadius[blurHost] * pixelsPerPoint,
+            g_integratedBlurSaturation, g_integratedBlurHaze, 0.f);
     lu.bezelWidth      = fminf(hp->bezelWidthPoints * pixelsPerPoint,
                                shortestF * 0.5f);
     lu.glassThickness     = material->glassThickness;

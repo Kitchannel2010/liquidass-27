@@ -537,6 +537,12 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     NSString *method = LGCurrentBackdropBlurMethod();
     enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
     BOOL isCC = (host == LGHostIdentifierControlCenter);
+    // These hosts now blur inside the Metal pass, preserving the refracted
+    // rim. Do not composite a second backdrop over the shader result.
+    if (host == LGHostIdentifierDock || host == LGHostIdentifierWidgets ||
+        host == LGHostIdentifierBanner || host == LGHostIdentifierNotification ||
+        host == LGHostIdentifierTabBar || host == LGHostIdentifierTabBarSelection)
+        radius = 0.0;
     // The iPad spatial clock already has its own blur layer. Avoid a second
     // overlay on its tightly synchronized glyph capture.
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
