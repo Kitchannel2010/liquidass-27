@@ -1,7 +1,6 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #import "../Shared/LGHostRegistry.h"
 #import "../Shared/LGLensRectState.h"
 #import "LGSymbolResolver.h"
@@ -313,7 +312,7 @@ typedef struct {
     float       fresnelGlareStrength;
     float       borderWidthPixels;
     simd_float4 tintColor;
-    simd_float4 integratedBlur; // radius, saturation, haze, Dock blur path (1=fallback, 2=MPS)
+    simd_float4 integratedBlur; // radius, saturation, haze, Dock flag
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -587,31 +586,35 @@ float2 backdropSampleUV(float2 capturePx,
     return clamp(sampleUV, 0.0, 1.0);
 }
 
-// Sample a live Gaussian-like backdrop in the same pass as the optics.
-// Nine bilinear taps; keep the original sharp refraction at the outer rim.
+// Single-pass blur: no additional encoder or intermediate texture in CA's command buffer.
+// Dock blur uses the undistorted local backdrop for its filled core. The optical
+// rim is kept sharp, and coverage does not depend on a blurred alpha channel.
 float4 lgBlurredBackdrop(texture2d<float, access::sample> src,
-                         texture2d<float, access::sample> blurredSource,
                          float2 uv, constant Uniforms &u, float4 sharp,
                          float distanceFromEdge, float bezel) {
     float radius = u.integratedBlur.x;
     bool dock = u.integratedBlur.w > 0.5;
-    float blend = smoothstep(max(0.5, bezel * (dock ? 0.16 : 0.38)),
-                             max(1.5, bezel * (dock ? 0.70 : 0.92)), distanceFromEdge);
+    float blend = smoothstep(max(0.5, bezel * (dock ? 0.62 : 0.38)),
+                             max(1.5, bezel * (dock ? 1.10 : 0.92)), distanceFromEdge);
     if (radius <= 0.01 || blend <= 0.001) return sharp;
     constexpr sampler bs(filter::linear, address::clamp_to_edge);
     float2 d = (radius * 0.85) / max(u.resolution, float2(1.0));
     float4 c;
-    if (u.integratedBlur.w > 1.5) {
-        c = blurredSource.sample(bs, uv);
-    } else if (dock) {
-        // Fallback for a CoreAnimation texture format MPS cannot process.
-        // Normalized separable binomial weights over a wider 5x5 footprint.
+    if (dock) {
+        // A normalized 5x5 binomial kernel. Ignore missing capture samples,
+        // rather than averaging transparent pixels into a hollow interior.
         constexpr float weights[5] = {1.0, 4.0, 6.0, 4.0, 1.0};
-        c = float4(0.0);
-        for (int y = 0; y < 5; ++y)
-            for (int x = 0; x < 5; ++x)
-                c += src.sample(bs, uv + float2(float(x - 2), float(y - 2)) * d)
-                    * (weights[x] * weights[y] / 256.0);
+        float3 sum = float3(0.0);
+        float weightSum = 0.0;
+        for (int y = 0; y < 5; ++y) {
+            for (int x = 0; x < 5; ++x) {
+                float4 tap = src.sample(bs, uv + float2(float(x - 2), float(y - 2)) * d);
+                float weight = weights[x] * weights[y] / 256.0 * saturate(tap.a);
+                sum += tap.rgb * weight;
+                weightSum += weight;
+            }
+        }
+        c = weightSum > 0.001 ? float4(sum / weightSum, 1.0) : sharp;
     } else {
         c = src.sample(bs, uv) * 0.25;
         c += (src.sample(bs, uv + float2(d.x, 0.0)) +
@@ -630,7 +633,6 @@ float4 lgBlurredBackdrop(texture2d<float, access::sample> src,
 
 float4 liquidGlassPixel(texture2d<float, access::sample> src,
                         texture2d<float, access::sample> glyphMask,
-                        texture2d<float, access::sample> blurredSource,
                         constant Uniforms &u, uint2 gid, uint2 dimensions)
 {
     const uint W = dimensions.x, H = dimensions.y;
@@ -889,8 +891,13 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     // Other hosts retain the original fast flat-interior path.
     if (u.useGlyphMask <= 3.5 && (R < shortest * 0.45 || subShape || u.useGlyphMask > 2.5) && distFromSide >= bezel) {
         float4 flat = src.sample(s, captureUV);
-        flat = lgBlurredBackdrop(src, blurredSource, captureUV, u, flat, distFromSide, bezel);
+        flat = lgBlurredBackdrop(src, captureUV, u, flat, distFromSide, bezel);
         flat.rgb = mix(flat.rgb, u.tintColor.rgb, u.tintColor.a);
+        if (u.integratedBlur.w > 0.5 && u.integratedBlur.x > 0.01) {
+            // Fill the interior even if CA returned sparse/transparent capture
+            // pixels. Leave the outside-shape branch and rim coverage intact.
+            flat.a = max(flat.a, 0.30);
+        }
         return flat;
     }
 
@@ -941,7 +948,13 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
     if (greenSample.a < 0.01) {
         if (u.useGlyphMask > 2.5) return float4(u.tintColor.rgb, u.tintColor.a);
-        return float4(0.0);
+        if (u.integratedBlur.w > 0.5 && u.integratedBlur.x > 0.01) {
+            // A transparent local capture must not punch a hole through the Dock.
+            // The blur kernel below can still recover nearby valid backdrop pixels.
+            greenSample = float4(u.tintColor.rgb, 0.30);
+        } else {
+            return float4(0.0);
+        }
     }
 
     float4 bg = greenSample;
@@ -990,7 +1003,8 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         bg.a = accumulatedAlpha / 7.0;
     }
 
-    bg = lgBlurredBackdrop(src, blurredSource, greenUV, u, bg, distFromSide, bezel);
+    bg = lgBlurredBackdrop(src, u.integratedBlur.w > 0.5 ? captureUV : greenUV,
+                           u, bg, distFromSide, bezel);
     float3 outRGB = mix(bg.rgb, u.tintColor.rgb, u.tintColor.a);
     float highlight = quartzGlassHighlight(distFromSide, bezel, dir,
                                            u.fresnelGlareStrength,
@@ -1017,7 +1031,10 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     outRGB = 1.0 - (1.0 - outRGB) * (1.0 - highlight);
     if (subShape && distFromSide <= u.borderWidthPixels)
         outRGB = 1.0 - (1.0 - outRGB) * 0.82;
-    return float4(clamp(outRGB, 0.0, 1.0), edgeOpacity);
+    float coverage = edgeOpacity;
+    if (u.integratedBlur.w > 0.5 && u.integratedBlur.x > 0.01)
+        coverage *= max(0.30, bg.a);
+    return float4(clamp(outRGB, 0.0, 1.0), coverage);
 }
 
 struct LGVertexOut {
@@ -1038,7 +1055,6 @@ fragment float4 liquidGlassFragment(
     LGVertexOut in [[stage_in]],
     texture2d<float, access::sample> src [[texture(0)]],
     texture2d<float, access::sample> glyphMask [[texture(1)]],
-    texture2d<float, access::sample> blurredSource [[texture(2)]],
     constant Uniforms &u [[buffer(0)]])
 {
     uint2 dimensions(src.get_width(), src.get_height());
@@ -1047,7 +1063,7 @@ fragment float4 liquidGlassFragment(
     if (any(sourcePosition < float2(0.0)) ||
         any(sourcePosition >= u.resolution)) return float4(0.0);
     uint2 gid = min(uint2(sourcePosition), dimensions - 1);
-    return liquidGlassPixel(src, glyphMask, blurredSource, u, gid, dimensions);
+    return liquidGlassPixel(src, glyphMask, u, gid, dimensions);
 }
 
 )MSL";
@@ -1571,10 +1587,6 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     else if (!strcmp(hp->prefPrefix, "TabBarSelection")) blurHost = LGHostIdentifierTabBarSelection;
     if (blurHost >= 0) {
         float blurPoints = g_integratedBlurRadius[blurHost];
-        // Old Dock defaults were 1pt, which is effectively clear in a full
-        // resolution capture. Remap the low end continuously; zero stays off.
-        if (blurHost == LGHostIdentifierDock && blurPoints > 0.f)
-            blurPoints = blurPoints + 8.f * (1.f - expf(-blurPoints));
         lu.integratedBlur = simd_make_float4(blurPoints * pixelsPerPoint,
             g_integratedBlurSaturation, g_integratedBlurHaze,
             blurHost == LGHostIdentifierDock ? 1.f : 0.f);
@@ -1854,38 +1866,6 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     }
 
     id<MTLTexture> glassSourceTexture = origTex;
-    // Encode true Gaussian blur into a separate texture. The original
-    // capture is never overwritten and remains available for edge refraction.
-    id<MTLTexture> blurredSourceTexture = glassSourceTexture;
-    if (lu.integratedBlur.w > 0.5f && lu.integratedBlur.x > 0.01f &&
-        MPSSupportsMTLDevice(device) && origTex.textureType == MTLTextureType2D &&
-        (origTex.pixelFormat == MTLPixelFormatBGRA8Unorm ||
-         origTex.pixelFormat == MTLPixelFormatRGBA8Unorm ||
-         origTex.pixelFormat == MTLPixelFormatRGBA16Float)) {
-        @try {
-            MTLTextureDescriptor *bd = [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:origTex.pixelFormat
-                width:origTex.width height:origTex.height mipmapped:NO];
-            bd.storageMode = MTLStorageModePrivate;
-            bd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-            id<MTLTexture> candidate = [device newTextureWithDescriptor:bd];
-            if (candidate) {
-                MPSImageGaussianBlur *blur = [[MPSImageGaussianBlur alloc]
-                    initWithDevice:device sigma:fminf(100.f, lu.integratedBlur.x)];
-                if (blur) {
-                    blur.edgeMode = MPSImageEdgeModeClamp;
-                    [blur encodeToCommandBuffer:cmdBuf sourceTexture:origTex destinationTexture:candidate];
-                    blurredSourceTexture = candidate;
-                    lu.integratedBlur.w = 2.f;
-                }
-            }
-        } @catch (NSException *exception) {
-            static int sBlurFailures = 0;
-            if (__sync_fetch_and_add(&sBlurFailures, 1) < 5)
-                lglog("Dock Gaussian fallback: %s", exception.reason.UTF8String);
-        }
-    }
-
     id<MTLRenderPipelineState> renderPipeline =
         renderPipelineForFormat(device, destTex.pixelFormat);
     if (!renderPipeline) {
@@ -1902,7 +1882,6 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     [enc setRenderPipelineState:renderPipeline];
     [enc setFragmentTexture:glassSourceTexture atIndex:0];
     [enc setFragmentTexture:clockMask atIndex:1];
-    [enc setFragmentTexture:blurredSourceTexture atIndex:2];
     [enc setFragmentBytes:&lu length:sizeof(lu) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
