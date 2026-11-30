@@ -365,7 +365,6 @@ static const CGFloat kLGGlassSpecularInset = 0.90;
     UIView          *_nativeBlurView;
     CGFloat          _nativeBlurRadius;
     NSString        *_attachedFilterType;
-    NSString        *_nativeBlurMaskKey;
     BOOL             _backdropConfigured;
     BOOL             _filterAttached;
     uint32_t         _lgId;
@@ -534,65 +533,6 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     return @"adjustable";
 }
 
-// The native blur is a child of the Metal backdrop, so an opaque full-size
-// overlay can hide the entire refracting rim. Feather only the inner region.
-- (void)updateNativeBlurInteriorMask {
-    if (!_nativeBlurView) return;
-    enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
-    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad ||
-        host == LGHostIdentifierClock || host == LGHostIdentifierCoverSheet) {
-        _nativeBlurView.layer.mask = nil;
-        _nativeBlurMaskKey = nil;
-        return;
-    }
-    CGRect bounds = _nativeBlurView.bounds;
-    if (CGRectIsEmpty(bounds)) return;
-    BOOL hasShape = !CGRectIsNull(_lgShapeRect) && !CGRectIsEmpty(_lgShapeRect);
-    CGRect shape = hasShape ? CGRectIntersection(bounds, _lgShapeRect) : bounds;
-    if (CGRectIsEmpty(shape) || CGRectIsNull(shape)) return;
-    CGFloat shortest = MIN(CGRectGetWidth(shape), CGRectGetHeight(shape));
-    CGFloat radius = hasShape ? _lgShapeCornerRadius : self.layer.cornerRadius;
-    if (radius <= 0.0) radius = self.superview.layer.cornerRadius;
-    radius = MIN(shortest * 0.5, MAX(0.0, radius));
-    id bezelPref = LGGlassPreferenceValue(@"CoverSheet.BezelWidth");
-    CGFloat bezel = [bezelPref respondsToSelector:@selector(doubleValue)]
-        ? [bezelPref doubleValue] : kLGHostRegistry[LGHostIdentifierCoverSheet].bezelWidthPoints;
-    CGFloat inset = MIN(shortest * 0.24, MAX(1.0, bezel));
-    CGFloat feather = MIN(8.0, shortest * 0.10);
-    NSString *key = [NSString stringWithFormat:@"%@|%@|%.2f|%.2f|%.2f",
-        NSStringFromCGRect(bounds), NSStringFromCGRect(shape), radius, inset, feather];
-    if ([_nativeBlurMaskKey isEqualToString:key] && _nativeBlurView.layer.mask) return;
-
-    // Cached 1x alpha mask. Multiple nested fills approximate a smooth
-    // feather without a full-screen image or an extra live capture.
-    UIGraphicsBeginImageContextWithOptions(bounds.size, NO, 1.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (ctx) {
-        for (NSInteger i = 0; i < 12; i++) {
-            CGFloat t = (CGFloat)i / 11.0;
-            CGFloat d = inset + feather * t;
-            CGRect inner = CGRectInset(shape, d, d);
-            if (CGRectIsEmpty(inner)) continue;
-            inner = CGRectOffset(inner, -CGRectGetMinX(bounds), -CGRectGetMinY(bounds));
-            CGFloat innerRadius = MIN(MAX(0.0, radius - d),
-                0.5 * MIN(CGRectGetWidth(inner), CGRectGetHeight(inner)));
-            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:inner cornerRadius:innerRadius];
-            CGContextSetGrayFillColor(ctx, 1.0, i == 11 ? 1.0 : 0.18);
-            CGContextAddPath(ctx, path.CGPath);
-            CGContextFillPath(ctx);
-        }
-    }
-    UIImage *maskImage = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    if (!maskImage.CGImage) return;
-    CALayer *mask = [CALayer layer];
-    mask.frame = bounds;
-    mask.contents = (__bridge id)maskImage.CGImage;
-    mask.contentsScale = 1.0;
-    _nativeBlurView.layer.mask = mask;
-    _nativeBlurMaskKey = key;
-}
-
 - (void)updateNativeBlurOverlayWithRadius:(CGFloat)radius {
     NSString *method = LGCurrentBackdropBlurMethod();
     enum LGHostIdentifier host = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
@@ -648,7 +588,6 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             _nativeBlurRadius = radius;
         }
     }
-    [self updateNativeBlurInteriorMask];
     [CATransaction commit];
 }
 
@@ -698,8 +637,12 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     NSString *curve = isCircleOrPill ? kCACornerCurveCircular : (self.layer.cornerCurve ?: kCACornerCurveContinuous);
     self.layer.cornerCurve = curve;
 
-    // Use the Cover Sheet's rim policy for all glass surfaces.
-    LGGlassRimMode mode = LGGlassRimModeForFilterType(@"dylv.liquidglass.coversheet");
+    // Share optical refraction, not the Cover Sheet's default-disabled
+    // specular mode. Restore independent rims and explicit host overrides.
+    NSNumber *override = self.lgSpecularEnabledOverride;
+    LGGlassRimMode mode = override
+        ? (override.boolValue ? LGGlassRimModeGlass : LGGlassRimModeNone)
+        : LGGlassRimModeForFilterType(_lgFilterType);
     const LGHostDefinition *host = LGHostDefinitionForFilterType(_lgFilterType.UTF8String);
     if (host == &kLGHostRegistry[LGHostIdentifierClock]) return;
 
@@ -798,6 +741,11 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
         [self.layer addSublayer:_specularLayer];
     }
 
+    // The original native blur remains full-size. Keep rim layers above
+    // it, including when the blur view is recreated after a mode change.
+    if (_nativeBlurView && _fresnelGlareLayer) {
+        [self.layer insertSublayer:_fresnelGlareLayer above:_nativeBlurView.layer];
+    }
     if (_darkEdgeLayer && _specularLayer) {
         [self.layer insertSublayer:_darkEdgeLayer below:_specularLayer];
     }
