@@ -900,9 +900,12 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
         } else {
             wantScale = LGScaleForSize(self.bounds.size);
         }
-        // Preserve the high-resolution capture required by the new clock mask.
-        BOOL modifiedClock = LGHostIdentifierForFilterType(_lgFilterType.UTF8String) == LGHostIdentifierClock;
-        if (modifiedClock) wantScale = 1.0;
+        // Match the Cover Sheet's capture resolution for Dock without
+        // replacing its original optical material, tint or independent blur.
+        enum LGHostIdentifier hostID = LGHostIdentifierForFilterType(_lgFilterType.UTF8String);
+        BOOL modifiedClock = hostID == LGHostIdentifierClock;
+        BOOL isDock = hostID == LGHostIdentifierDock;
+        if (modifiedClock || isDock) wantScale = 1.0;
         CGFloat wantZoom = _lgBackdropZoom > 0.0 ? _lgBackdropZoom : 1.0;
         BOOL zoomRelevant = fabs(wantZoom - 1.0) > 0.001 || _appliedBackdropZoom > 0.0;
         if (zoomRelevant && fabs(wantZoom - _appliedBackdropZoom) > 0.001) {
@@ -917,6 +920,11 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
         if (fabs(wantScale - _appliedScale) > 0.02) {
             [layer setValue:@(wantScale) forKey:@"scale"];
             _appliedScale = wantScale;
+            if (isDock) {
+                _filterAttached = NO;
+                LGLog(@"[Dock] full-resolution capture requested=%.2f readback=%@", wantScale,
+                      [layer valueForKey:@"scale"] ?: @"<none>");
+            }
         }
 
         NSString *wantType = [self lgEffectiveFilterType];
