@@ -194,6 +194,55 @@ static CGFloat LGNativeBlurRadiusForFilterType(NSString *filterType) {
     return host->blur;
 }
 
+static const CGFloat kLGScaleMax    = 0.75;
+static const CGFloat kLGScaleMin    = 0.25;
+static const CGFloat kLGCustomScaleMin = 0.10;
+static const CGFloat kLGCustomScaleMax = 1.50;
+
+static const CGFloat kLGDefaultScaleBudget = 8000.0;
+static CGFloat LGScaleBudget(void) {
+    id value = LGGlassPreferenceValue(@"Global.ScaleBudget");
+    CGFloat budget = [value respondsToSelector:@selector(doubleValue)]
+        ? (CGFloat)[value doubleValue] : kLGDefaultScaleBudget;
+    if (!isfinite(budget)) budget = kLGDefaultScaleBudget;
+    return fmin(32000.0, fmax(1000.0, budget));
+}
+
+static NSNumber *LGCustomScaleForFilterType(NSString *filterType) {
+    const LGHostDefinition *host = LGHostDefinitionForFilterType(filterType.UTF8String);
+    if (!host) return nil;
+    NSString *prefix = LGPreferencePrefixForFilterType(filterType, host);
+    id enabled = LGGlassPreferenceValue([prefix stringByAppendingString:@".CustomScaleEnabled"]);
+    enum LGHostIdentifier identifier = LGHostIdentifierForDefinition(host);
+    BOOL enabledByDefault = identifier == LGHostIdentifierClock ||
+        identifier == LGHostIdentifierCoverSheet ||
+        identifier == LGHostIdentifierTabBar ||
+        identifier == LGHostIdentifierTabBarSelection ||
+        identifier == LGHostIdentifierPrefsSlider ||
+        identifier == LGHostIdentifierPrefsSwitch ||
+        identifier == LGHostIdentifierPrefsButton ||
+        identifier == LGHostIdentifierPrefsSegment;
+    BOOL customScaleEnabled = [enabled respondsToSelector:@selector(boolValue)]
+        ? [enabled boolValue] : enabledByDefault;
+    if (!customScaleEnabled) return nil;
+    id value = LGGlassPreferenceValue([prefix stringByAppendingString:@".CustomScale"]);
+    BOOL prefsControl = identifier == LGHostIdentifierPrefsSlider ||
+        identifier == LGHostIdentifierPrefsSwitch ||
+        identifier == LGHostIdentifierPrefsButton ||
+        identifier == LGHostIdentifierPrefsSegment;
+    CGFloat fallback = prefsControl ? 1.50 : 1.00;
+    CGFloat scale = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+    if (!isfinite(scale)) scale = fallback;
+    return @(fmin(kLGCustomScaleMax, fmax(kLGCustomScaleMin, scale)));
+}
+
+static CGFloat LGScaleForSize(CGSize s) {
+    CGFloat area = s.width * s.height;
+    if (area <= 1.0) return kLGScaleMax;
+    CGFloat scale = sqrt(LGScaleBudget() / area);
+    return fmin(kLGScaleMax, fmax(kLGScaleMin, scale));
+}
+
 @interface LGLiveBackdropView ()
 - (void)updateSpecular;
 - (void)applySpecularAngle:(CGFloat)angle;
@@ -631,11 +680,10 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
     NSString *curve = isCircleOrPill ? kCACornerCurveCircular : (self.layer.cornerCurve ?: kCACornerCurveContinuous);
     self.layer.cornerCurve = curve;
 
-    // Restore the original iPad Dock's independent outline and specular rim.
-    BOOL tabletDock = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
-        LGHostIdentifierForFilterType(_lgFilterType.UTF8String) == LGHostIdentifierDock;
-    LGGlassRimMode mode = tabletDock ? LGGlassRimModeGlass :
-        LGGlassRimModeForFilterType(@"dylv.liquidglass.coversheet");
+    NSNumber *override = self.lgSpecularEnabledOverride;
+    LGGlassRimMode mode = override
+        ? (override.boolValue ? LGGlassRimModeGlass : LGGlassRimModeNone)
+        : LGGlassRimModeForFilterType(_lgFilterType);
     const LGHostDefinition *host = LGHostDefinitionForFilterType(_lgFilterType.UTF8String);
     if (host == &kLGHostRegistry[LGHostIdentifierClock]) return;
 
@@ -843,8 +891,18 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
             _backdropConfigured = YES;
         }
 
-        // Unified Cover Sheet material: full-resolution live backdrop for every host.
-        CGFloat wantScale = 1.0;
+        CGFloat wantScale;
+        NSNumber *customScale = LGCustomScaleForFilterType(_lgFilterType);
+        if (self.lgQualityScaleOverride) {
+            wantScale = self.lgQualityScaleOverride.doubleValue;
+        } else if (customScale) {
+            wantScale = customScale.doubleValue;
+        } else {
+            wantScale = LGScaleForSize(self.bounds.size);
+        }
+        // Preserve the high-resolution capture required by the new clock mask.
+        BOOL modifiedClock = LGHostIdentifierForFilterType(_lgFilterType.UTF8String) == LGHostIdentifierClock;
+        if (modifiedClock) wantScale = 1.0;
         CGFloat wantZoom = _lgBackdropZoom > 0.0 ? _lgBackdropZoom : 1.0;
         BOOL zoomRelevant = fabs(wantZoom - 1.0) > 0.001 || _appliedBackdropZoom > 0.0;
         if (zoomRelevant && fabs(wantZoom - _appliedBackdropZoom) > 0.001) {
@@ -863,10 +921,10 @@ static NSString *LGCurrentBackdropBlurMethod(void) {
 
         NSString *wantType = [self lgEffectiveFilterType];
         Class filterCls = NSClassFromString(@"CAFilter");
-        // Match the Cover Sheet's native blur, not the individual host's old material.
-        // Dock blur is limited to the interior in its original single Metal filter.
-        BOOL isDock = LGHostIdentifierForFilterType(_lgFilterType.UTF8String) == LGHostIdentifierDock;
-        CGFloat blurRadius = isDock ? 0.0 : LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
+        CGFloat blurRadius = self.lgNativeBlurRadiusOverride
+            ? self.lgNativeBlurRadiusOverride.doubleValue
+            : LGNativeBlurRadiusForFilterType(_lgFilterType ?: wantType);
+        if (modifiedClock) blurRadius = LGNativeBlurRadiusForFilterType(@"dylv.liquidglass.coversheet");
 
         if (_filterAttached && layer.filters.count > 0 && _nativeBlurView &&
             fabs(blurRadius - _nativeBlurRadius) <= 0.01) {
